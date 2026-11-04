@@ -1,0 +1,219 @@
+"""Command line interface.
+
+python -m src run --split train --out runs/x [--biz biz_111,biz_115] [--limit 20] [--bank f.jsonl] [--finalize]
+python -m src run --split /data --out /result --finalize          # inference (Docker)
+python -m src gen-loader train/data/biz_111 [...] [--force]
+python -m src build-bank runs/x [runs/y ...] [--bank f.jsonl]
+python -m src score train/answers.jsonl runs/x/submission.jsonl [--questions q.jsonl]
+python -m src merge --split public_test --out runs/pub runs/pub/parts/*   # merge per-business runs
+python -m src replay --split public_test --out runs/pub_v2 runs/pub/parts/*   # re-run logged code, no LLM
+python -m src context --split public_test --biz dev_001          # what the answering LLM sees
+python -m src exec-codes --split public_test --out runs/x/dev_001 codes.json   # run {qid: code} answers
+python -m src profile train/data/biz_111
+python -m src devcheck biz_111 [...]                              # LLM-free check of loaders + rules (train)
+"""
+import argparse
+import json
+import os
+import sys
+
+from ..config import ROOT
+
+
+def _split_path(p):
+    return p if os.path.isdir(p) else os.path.join(ROOT, p)
+
+
+def cmd_run(a):
+    from .container import Container
+    run, sink = Container().run_split(_split_path(a.split), a.out, a.bank, a.batch, a.max_fix)
+    run(set(a.biz.split(",")) if a.biz else None, a.limit)
+    if a.finalize:
+        from ..adapters.storage.split_dir import DirectorySplit
+        ids = [q["id"] for q in DirectorySplit(_split_path(a.split)).questions()]
+        sink.finalize(ids)
+        sink.log(f"wrote {len(ids)} answers to {sink.sub_path}")
+
+
+def cmd_gen_loader(a):
+    from ..adapters.storage.split_dir import DirectorySplit
+    from .container import Container
+    c = Container()
+    for d in a.biz_dirs:
+        split = DirectorySplit(os.path.dirname(os.path.dirname(os.path.normpath(d))))
+        c.loader_generator().ensure(d, split.rulebook(), force=a.force)
+        print(c.loader_repo().path(os.path.basename(os.path.normpath(d))))
+
+
+def cmd_build_bank(a):
+    from ..adapters.output.jsonl_sink import read_run_logs
+    from ..application.examples import verified_examples
+    from .container import Container
+    items = verified_examples(e for d in a.run_dirs for e in read_run_logs(d))
+    Container().example_repo(a.bank).save(items)
+    print(f"{len(items)} examples")
+
+
+def cmd_score(a):
+    from ..adapters.storage.jsonl import load_jsonl
+    from ..domain.scoring import evaluate
+    refs, subs = load_jsonl(a.answers), load_jsonl(a.submission)
+    qs = load_jsonl(a.questions) if a.questions else None
+    if qs:
+        ids = {q["id"] for q in qs}
+        refs = [r for r in refs if r["id"] in ids]
+    out, _ = evaluate(refs, subs, qs)
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+
+
+def cmd_merge(a):
+    import shutil
+
+    from ..adapters.output.jsonl_sink import JsonlResultSink
+    from ..adapters.storage.jsonl import load_jsonl
+    from ..adapters.storage.split_dir import DirectorySplit
+    sink = JsonlResultSink(a.out, echo=False)
+    records = {}
+    for d in a.parts:
+        p = os.path.join(d, "submission.jsonl")
+        if os.path.exists(p):
+            records.update({r["id"]: r for r in load_jsonl(p)})
+        logs = os.path.join(d, "logs")
+        if os.path.isdir(logs):
+            for fn in os.listdir(logs):
+                shutil.copy(os.path.join(logs, fn), os.path.join(a.out, "logs", fn))
+    ids = [q["id"] for q in DirectorySplit(_split_path(a.split)).questions()]
+    with open(sink.sub_path, "w", encoding="utf-8") as f:
+        for i in ids:
+            f.write(json.dumps(records.get(i, {"id": i, "type": "abstain"}), ensure_ascii=False) + "\n")
+    print(f"merged {len(records)} answers from {len(a.parts)} parts; wrote {len(ids)} lines to {sink.sub_path}")
+
+
+def cmd_replay(a):
+    from ..adapters.output.jsonl_sink import JsonlResultSink, read_run_logs
+    from ..adapters.sandbox.fork_sandbox import ForkSandbox
+    from ..adapters.storage.split_dir import DirectorySplit
+    from ..application.replay import ReplayRun
+    from .container import Container
+    split = DirectorySplit(_split_path(a.split))
+    sink = JsonlResultSink(a.out)
+    entries = [e for d in a.runs for e in read_run_logs(d)]
+    if a.biz:
+        entries = [e for e in entries if e["business_id"] in a.biz.split(",")]
+    ReplayRun(split, Container().canonicalization(sink.log), ForkSandbox(), sink)(entries)
+
+
+def cmd_context(a):
+    from ..adapters.storage.split_dir import DirectorySplit
+    from ..application.prompts.answer import API_DOC, business_context
+    from .container import Container
+    split = DirectorySplit(_split_path(a.split))
+    canon = Container().canonicalization()
+    d = split.business_dir(a.biz)
+    tables, notes = canon.tables(d, split.rulebook())
+    print(API_DOC)
+    print(business_context(a.biz, canon.readme(d), notes, tables))
+    print("# Questions")
+    for q in split.questions():
+        if q["business_id"] == a.biz:
+            print(json.dumps({k: q[k] for k in ("id", "as_of_date", "question")}, ensure_ascii=False))
+
+
+def cmd_exec_codes(a):
+    from ..adapters.output.jsonl_sink import JsonlResultSink
+    from ..adapters.sandbox.fork_sandbox import ForkSandbox
+    from ..adapters.storage.split_dir import DirectorySplit
+    from ..application.replay import ReplayRun
+    from .container import Container
+    split = DirectorySplit(_split_path(a.split))
+    codes = {}
+    for f in a.code_files:
+        codes.update(json.load(open(f, encoding="utf-8")))
+    qs = {q["id"]: q for q in split.questions()}
+    entries = [{**{k: qs[i][k] for k in ("id", "business_id", "question", "as_of_date")},
+                "final": None, "code": c, "history": [{"code": c}]} for i, c in codes.items() if i in qs]
+    if a.fresh and os.path.exists(os.path.join(a.out, "submission.jsonl")):
+        os.remove(os.path.join(a.out, "submission.jsonl"))
+    sink = JsonlResultSink(a.out, echo=False)
+    ReplayRun(split, Container().canonicalization(sink.log), ForkSandbox(), sink)(entries)
+    recs = {r["id"]: r for r in sink.records()}
+    for e in entries:
+        r = recs.get(e["id"], {})
+        log = json.load(open(os.path.join(a.out, "logs", f"{e['id']}.json"), encoding="utf-8"))
+        err = (log["history"][-1].get("error") or "").strip().splitlines()
+        shown = {k: v for k, v in r.items() if k != "id"}
+        print(e["id"], json.dumps(shown, ensure_ascii=False)[:300], ("ERROR: " + err[-1][:300]) if err else "")
+
+
+def cmd_profile(a):
+    from ..application.profiling import profile_tables
+    from .container import Container
+    print(profile_tables(Container().raw_source().load_raw(a.biz_dir)))
+
+
+def cmd_devcheck(a):
+    from .devcheck import check
+    for b in a.biz_ids:
+        check(b, a.split)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="python -m src")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--split", required=True)
+    r.add_argument("--out", required=True)
+    r.add_argument("--biz")
+    r.add_argument("--limit", type=int)
+    r.add_argument("--bank")
+    r.add_argument("--batch", type=int, default=8)
+    r.add_argument("--max-fix", type=int, default=1)
+    r.add_argument("--finalize", action="store_true", help="rewrite submission with one line per question")
+    r.set_defaults(fn=cmd_run)
+    g = sub.add_parser("gen-loader")
+    g.add_argument("biz_dirs", nargs="+")
+    g.add_argument("--force", action="store_true")
+    g.set_defaults(fn=cmd_gen_loader)
+    b = sub.add_parser("build-bank")
+    b.add_argument("run_dirs", nargs="+")
+    b.add_argument("--bank")
+    b.set_defaults(fn=cmd_build_bank)
+    s = sub.add_parser("score")
+    s.add_argument("answers")
+    s.add_argument("submission")
+    s.add_argument("--questions")
+    s.set_defaults(fn=cmd_score)
+    m = sub.add_parser("merge")
+    m.add_argument("parts", nargs="+")
+    m.add_argument("--split", required=True)
+    m.add_argument("--out", required=True)
+    m.set_defaults(fn=cmd_merge)
+    rp = sub.add_parser("replay")
+    rp.add_argument("runs", nargs="+")
+    rp.add_argument("--split", required=True)
+    rp.add_argument("--out", required=True)
+    rp.add_argument("--biz")
+    rp.set_defaults(fn=cmd_replay)
+    cx = sub.add_parser("context")
+    cx.add_argument("--split", required=True)
+    cx.add_argument("--biz", required=True)
+    cx.set_defaults(fn=cmd_context)
+    ec = sub.add_parser("exec-codes")
+    ec.add_argument("code_files", nargs="+")
+    ec.add_argument("--split", required=True)
+    ec.add_argument("--out", required=True)
+    ec.add_argument("--fresh", action="store_true", help="start a new submission.jsonl in --out")
+    ec.set_defaults(fn=cmd_exec_codes)
+    p = sub.add_parser("profile")
+    p.add_argument("biz_dir")
+    p.set_defaults(fn=cmd_profile)
+    d = sub.add_parser("devcheck")
+    d.add_argument("biz_ids", nargs="+")
+    d.add_argument("--split", default="train")
+    d.set_defaults(fn=cmd_devcheck)
+    a = ap.parse_args(argv)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,91 @@
+"""Prompts for Stage A (loader generation). Text is byte-stable: responses are cached by prompt."""
+from ...domain.schema import SCHEMA_DOC
+
+HELPERS_DOC = """
+Available inside the loader module (already imported, do not re-define):
+  pd, np, re
+  parse_money(x) -> float|nan   any VND format: '305.000đ','1,01tr','19tr990','120k','92,286.0000',-10.000đ, numbers
+  parse_number(x) -> float|nan  quantities/percents; '1 cây' -> 1, '2,5' -> 2.5
+  split_qty_unit(x) -> (qty, unit|None)   '5 chai' -> (5.0,'chai')
+  parse_date(x, default_year=None) -> Timestamp|NaT  Excel serials (45778 or '45778'), datetimes, 'dd/mm/yyyy',
+        'yyyy-mm-dd hh:mm:ss', '1 thg 5 2025', '12 tháng 3, 2026', 'dd/mm' (needs default_year). Day-first.
+  parse_time(x) -> (h,m,s)|None
+  money_series(s), number_series(s), date_series(s, default_year=None)   vectorized versions
+  norm_key(s)   accent/case/punctuation-insensitive key;  strip_accents(s)
+  split_phone(name) -> (name_without_phone, phone|None);  is_walkin(name) -> bool ('Khách lẻ','kl','lẻ', blank...)
+  table(raw, key, header_row) -> DataFrame using row `header_row` as column names (stripped strings), data below it,
+        fully-empty rows dropped. Duplicate column names get suffixes '.1', '.2'.
+  stack(raw, keys, header_row) -> concatenation of table(...) for several sheets/files with the same header,
+        with extra columns '_src' (the key) and '_row' (row order within source).
+  sheet_year(key) -> int|None   year parsed from a sheet/file name like 'T05-2025', 'Thang 02 2025', '04.2025', 'BanHang_T1_2026'
+  sheet_month(key) -> int|None  month parsed from such a name
+`raw` maps keys to DataFrames read with header=None (all cells raw: str / int / float / datetime / NaN).
+SQLite tables are the exception: they already have their real column names.
+"""
+
+SYSTEM = """You are a senior Python data engineer. You convert messy Vietnamese small-business exports (Excel/CSV/SQLite)
+into a fixed canonical schema with pandas. You are meticulous: you check every column's format, handle every variant
+spelling/format shown in the profile, and never silently drop or invent data. You write plain, efficient, vectorized
+pandas code (data can have 300k rows; avoid per-row Python loops over big tables except via .map on unique values)."""
+
+
+def loader_prompt(biz_id, readme, profile, rulebook):
+    return f"""Write a Python module for business `{biz_id}` that defines:
+
+    def load(raw) -> dict[str, pd.DataFrame]     # canonical tables
+    NOTES = \"\"\"...\"\"\"                         # facts the analyst must know when answering questions
+
+{HELPERS_DOC}
+
+# Canonical schema to produce
+{SCHEMA_DOC}
+
+# Rulebook of the competition (how answers are computed; your tables must make these rules computable)
+{rulebook}
+
+# README.md of this business
+{readme}
+
+# Automatic profile of the raw files (keys, header row, columns, formats, sample rows)
+{profile}
+
+# Requirements
+- Use the exact `raw` keys shown in the profile. Concatenate sheets/files of the same kind (e.g. monthly sheets).
+- Headers spanning two rows: use the lower (real) header row; group-label rows above are only context.
+- Parse EVERY money/number/date cell with the helpers (values mix formats inside one column). Dates without a year
+  ('1/5') take the year of their sheet/file (sheet_year). Check that parsed dates fall inside the sheet's month when
+  the sheet is monthly; if a day/month swap is possible prefer the reading inside the sheet's month.
+- Drop subtotal / summary rows (e.g. 'Tổng ngày 01/04', 'Tổng cộng', 'Cộng tháng') and any other non-data rows
+  flagged with '!!' in the profile — never forward-fill an order id into them. Note family name 'Tống' is NOT 'Tổng'.
+- Blank cells on continuation rows of the same order inherit the value of the order's first row (forward-fill within
+  the order) — for order-level fields only (date, customer, status, note, payment...).
+- No order code in the file: if there is a per-day/per-sheet order number (STT, số phiếu...) build order_id from it;
+  otherwise EACH ROW IS ITS OWN ORDER (order_id = source key + row number). Never group rows into orders by date,
+  status or customer.
+- Lines identical in every cell within the same order are export duplicates: drop them. Separate orders' identical
+  lines are kept. Tables not organized by order: keep every row.
+- Keep order-level discount/voucher rows out of `lines`; sum them per order into orders.order_discount (positive).
+- Lines quantities in big units: fill factor/qty_base from the shop's conversion table. 'Số lượng quy đổi'-like columns
+  may already be in base units; check against the conversion table.
+- customer_id only when the shop has real customer codes. Walk-in customers -> customer_id None and keep the raw name.
+- Status of an order with any return (return table, return slip, 'Đổi trả' lines, negative return lines,
+  'trả hàng' note) is 'trả hàng'.
+- In NOTES, write (in English or Vietnamese) everything an analyst needs: what each table covers, data date range,
+  meaning of codes, which questions the data CANNOT answer (e.g. no cost price, no customer codes, no time of day,
+  no purchase data), extra tables you added and their columns, and any judgement calls you made.
+- The code must be self-contained (only the helpers above + pandas/numpy/re/datetime) and run in < 60 s.
+Return ONLY one ```python code block."""
+
+
+def review_prompt(report):
+    return f"""Your loader was executed on the real data. Fix every problem listed. Also look for silent problems:
+NaN/NaT counts that should be 0, implausible ranges (dates outside the data period, negative quantities, amounts that
+do not equal qty*price-discount), statuses or payment methods mapped wrongly, duplicated orders, lines without orders,
+odd order counts per month, product names with leftover junk, customers that should be walk-in, missing tables that the
+raw files could provide (payments, purchases, stock, lots, price history, expenses, deliveries...).
+
+## Execution report
+{report}
+
+If everything is correct and complete, reply exactly `OK`. Otherwise return the FULL corrected module (same file
+keys and columns as before, only targeted fixes) in one ```python block."""
