@@ -3,4 +3,7 @@ __pycache__/
 */__pycache__/
 .venv/
 .cache/
+.cache_v2/
 runs/
+train/
+public_test/
