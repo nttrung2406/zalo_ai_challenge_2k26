@@ -13,11 +13,12 @@ def _retry_seconds(msg, default):
 
 
 class GeminiLLM:
-    def __init__(self, api_key, models, usage_path=None, max_wait=900):
+    def __init__(self, api_key, models, usage_path=None, max_wait=900, request_timeout=300):
         self.api_key = api_key
         self.models = list(models)
         self.usage_path = usage_path
         self.max_wait = max_wait
+        self.request_timeout = request_timeout  # seconds; a dropped connection otherwise hangs the run forever
         self._client = None
         self._cooldown = {}  # model -> unix time until which it is skipped
         self._lock = threading.Lock()
@@ -25,7 +26,9 @@ class GeminiLLM:
     def client(self):
         if self._client is None:
             from google import genai
-            self._client = genai.Client(api_key=self.api_key)
+            from google.genai import types
+            self._client = genai.Client(api_key=self.api_key,
+                                        http_options=types.HttpOptions(timeout=int(self.request_timeout * 1000)))
         return self._client
 
     def _config(self, system, temperature, json_mode):

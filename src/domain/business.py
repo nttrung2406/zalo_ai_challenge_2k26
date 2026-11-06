@@ -8,9 +8,15 @@ import pandas as pd
 
 from .errors import Unanswerable
 from .parsing import is_walkin, norm_key, split_phone
+from .synonyms import canon_name, match_score
 from .periods import Period, _d
 
 VALID = ("hoàn thành", "đang giao")
+# table -> the date a row happens on (rows after the as-of date are hidden from answer programs)
+_EVENT_DATES = {"orders": "order_date", "lines": "order_date", "payments": "pay_time", "purchases": "receipt_date",
+                "returns": "return_time", "stock_moves": "time", "expenses": "date", "cash_shifts": "date",
+                "warranty": "date", "deliveries": "delivery_date", "customers": "register_date",
+                "lots": "receipt_date", "price_history": "start_date", "debts": "date"}
 
 
 class Biz:
@@ -32,6 +38,33 @@ class Biz:
             if callable(fn) and not isinstance(fn, type) and getattr(fn, "__module__", "").startswith(__package__):
                 return functools.partial(fn, self)
         raise AttributeError(k)
+
+    def restrict_to_asof(self):
+        """Hide what has not happened yet on `asof`: event rows dated later, child rows of later orders, and
+        installment / debt-book payments made later. Schedules (due dates, expiry) are kept as written."""
+        cut = self.asof + pd.Timedelta(days=1)  # some dates carry a time of day
+        t = dict(self.t)
+        for name, col in _EVENT_DATES.items():
+            df = t.get(name)
+            if df is not None and col in df.columns and pd.api.types.is_datetime64_any_dtype(df[col]):
+                t[name] = df[~(df[col] >= cut)]
+        later = set(self.t["orders"]["order_id"]) - set(t["orders"]["order_id"])
+        if later:
+            for name, df in t.items():
+                if name != "orders" and "order_id" in df.columns:
+                    t[name] = df[~df["order_id"].astype(str).isin(later)]
+        for name in ("installments", "debts"):
+            df = t.get(name)
+            if df is not None and "paid_date" in df.columns and pd.api.types.is_datetime64_any_dtype(df["paid_date"]):
+                late = df["paid_date"] >= cut
+                if late.any():
+                    df = df.copy()
+                    if "paid_amount" in df.columns:
+                        df.loc[late, "paid_amount"] = float("nan")
+                    df.loc[late, "paid_date"] = pd.NaT
+                    t[name] = df
+        self.t = t
+        return self
 
     def has(self, table, *cols):
         return table in self.t and all(c in self.t[table].columns for c in cols)
@@ -165,18 +198,43 @@ class Biz:
             for k, n in zip(u.pkey, u.product_name):
                 cands.setdefault(norm_key(n), k)
         if among is not None:
-            cands = {n: k for n, k in cands.items() if k in set(among)}
+            among = set(among)
+            cands = {n: k for n, k in cands.items() if k in among}
         q = norm_key(text)
         if q in cands:
             return cands[q]
-        # containment then fuzzy
-        cont = [(len(n), k) for n, k in cands.items() if q and (q in n or n in q)]
-        best = difflib.get_close_matches(q, list(cands), n=3, cutoff=0.6)
-        if best:
-            return cands[best[0]]
-        if cont:
-            return sorted(cont, reverse=True)[0][1]
+        # synonym layer (lạc = đậu phộng, lợn = heo, rán = chiên, ...) then token-overlap scoring
+        canon = {}
+        for n, k in cands.items():
+            canon.setdefault(canon_name(n), k)
+        cq = canon_name(text)
+        if cq in canon:
+            return canon[cq]
+        scored = sorted(((match_score(cq, n), -abs(len(n) - len(cq)), n) for n in canon), reverse=True)
+        if scored and scored[0][0] >= 0.55:
+            return canon[scored[0][2]]
         raise Unanswerable(f"không tìm thấy mặt hàng '{text}'")
+
+    def find_products(self, text, among=None):
+        """All pkeys whose name contains every token of `text` (after synonyms), e.g. 'iPhone 13' -> every variant."""
+        cq = canon_name(text)
+        out = set()
+        names = []
+        if self.has("products", "product_name"):
+            names += [(n, k) for n, k in zip(self.products.product_name, self._pkey(self.products))]
+        if "lines" in self.t:
+            u = self.lines[["pkey", "product_name"]].drop_duplicates()
+            names += list(zip(u.product_name, u.pkey))
+        qt = cq.split()
+        for n, k in names:
+            ct = canon_name(n).split()
+            if qt and all(t in ct for t in qt):
+                out.add(k)
+        if among is not None:
+            out &= set(among)
+        if not out:
+            raise Unanswerable(f"không tìm thấy mặt hàng '{text}'")
+        return out
 
     def find_customer(self, text):
         q = norm_key(split_phone(text)[0])
@@ -246,10 +304,20 @@ class Biz:
     def order_revenue(self, p=None, valid=True):
         """Series order_id -> revenue (§1)."""
         o = self.orders_in(p, valid=valid)
-        if "lines" in self.t:
+        has_rev = "revenue" in o.columns and self.orders["revenue"].notna().any()
+        if "lines" in self.t and not self._lines_without_money():
             li = self.lines[self.lines.order_id.isin(o.order_id)]
-            r = li.groupby("order_id")["amount"].sum()
-            return r.reindex(o.order_id).fillna(0.0)
-        if "revenue" in o.columns:
-            return o.set_index("order_id")["revenue"]
+            r = li.groupby("order_id")["amount"].sum(min_count=1).reindex(o.order_id)
+            if has_rev:  # orders whose lines carry no amount (e.g. one money cell per repair ticket)
+                r = r.where(r.notna(), o.set_index("order_id")["revenue"].reindex(r.index))
+            return r.fillna(0.0)
+        if has_rev:
+            return o.set_index("order_id")["revenue"].fillna(0.0)
         raise Unanswerable("không có dữ liệu doanh thu")
+
+    def _lines_without_money(self):
+        """True when the line table carries no money at all (amount absent / all NaN / all 0) but orders.revenue does."""
+        if "revenue" not in self.orders.columns or not self.orders["revenue"].notna().any():
+            return False
+        a = self.lines["amount"] if "amount" in self.lines.columns else None
+        return a is None or a.isna().all() or float(a.fillna(0).abs().sum()) == 0.0

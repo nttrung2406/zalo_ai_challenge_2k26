@@ -6,6 +6,12 @@ import hashlib
 import os
 import pickle
 
+from ...domain import parsing, schema
+
+# Canonical tables also depend on the deterministic post-processing every loader's output goes through, so a change
+# there must invalidate the pickles too.
+_FINALIZE_SIG = hashlib.md5(b"".join(open(m.__file__, "rb").read() for m in (schema, parsing))).hexdigest()
+
 
 class FileLoaderRepository:
     def __init__(self, gen_dir, cache_dir, fixed_dir=None):
@@ -41,7 +47,7 @@ class FileLoaderRepository:
             f.write(text)
 
     def _tables_path(self, biz_id, code):
-        h = hashlib.md5(code.encode()).hexdigest()[:10]
+        h = hashlib.md5((code + _FINALIZE_SIG).encode()).hexdigest()[:10]
         return os.path.join(self.cache_dir, f"canon_{biz_id}_{h}.pkl")
 
     def get_tables(self, biz_id, code):

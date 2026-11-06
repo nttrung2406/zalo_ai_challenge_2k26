@@ -2,14 +2,24 @@
 import json
 import time
 from collections import defaultdict
+from types import MappingProxyType
 
 from ..domain.periods import set_calendar
+from ..domain.raw_tables import loader_namespace
 from ..domain.scoring import evaluate, score_one
 
 
+def answer_env(raw, readme):
+    """Extra read-only globals for answer programs: RAW (raw key -> header=None frame), README, raw-table helpers."""
+    env = {k: v for k, v in loader_namespace().items() if k not in ("pd", "np", "re") and not k.startswith("_")}
+    env.update(RAW=MappingProxyType(dict(raw or {})), README=readme or "")
+    return env
+
+
 class RunSplit:
-    def __init__(self, split, canon, qa, sink, retriever=None, exclude_same_biz=True):
+    def __init__(self, split, canon, qa, sink, retriever=None, exclude_same_biz=True, raw_source=None):
         self.split = split
+        self.raw_source = raw_source
         self.canon = canon
         self.qa = qa
         self.sink = sink
@@ -51,6 +61,13 @@ class RunSplit:
             return
         log(f"[{biz_id}] loaded in {time.time() - t0:.1f}s; {len(qs)} questions")
         readme = self.canon.readme(biz_dir)
+        raw = None
+        if self.raw_source is not None:
+            try:
+                raw = self.raw_source.load_raw(biz_dir)
+            except Exception as e:  # noqa: BLE001
+                log(f"[{biz_id}] raw files unavailable to answer code: {e!r}")
+        env = answer_env(raw, readme) if raw is not None else None
         ex_fn = None
         if self.retriever is not None:
             excl = biz_id if self.exclude_same_biz else None
@@ -60,7 +77,7 @@ class RunSplit:
         for i in range(0, len(qs), bs):
             chunk = qs[i:i + bs]
             tq = time.time()
-            res = self.qa.solve(B, readme, rulebook, chunk, ex_fn)
+            res = self.qa.solve(B, readme, rulebook, chunk, ex_fn, env=env, raw=raw)
             el = (time.time() - tq) / max(1, len(chunk))
             for q in chunk:
                 r = res[q["id"]]

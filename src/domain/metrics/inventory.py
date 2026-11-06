@@ -16,14 +16,66 @@ def purchases_in(B, p=None):
     if "cancelled" in pu.columns:
         pu = pu[~pu.cancelled.fillna(False).astype(bool)]
     if p is not None:
+        if p.start > pd.Timestamp(2001, 1, 1):  # until(x) style periods start at 2000-01-01: no data-range check
+            p = B.check_period(p)
         pu = pu[(pu.receipt_date.dt.normalize() >= p.start) & (pu.receipt_date.dt.normalize() <= p.end)]
     pu = pu.copy()
     pu["pkey"] = B._pkey(pu) if "product_name" in pu.columns or "product_code" in pu.columns else None
     return pu
 
 
-def purchase_total(B, p):
-    return money(purchases_in(B, p).amount.sum())
+def purchase_total(B, p, supplier=None):
+    """Tiền nhập hàng: sum of receipt-line money of non-cancelled receipts dated in p."""
+    pu = purchases_in(B, p)
+    if "amount" not in pu.columns or (len(pu) and pu["amount"].isna().all()):
+        raise Unanswerable("phiếu nhập không ghi tiền")
+    if supplier is not None:
+        pu = pu[pu.supplier.map(norm_key).isin(_supplier_keys(B, supplier))]
+    return money(pu.amount.sum())
+
+
+def _supplier_keys(B, supplier):
+    keys = {norm_key(supplier)}
+    if B.has("suppliers", "supplier_id", "supplier_name"):
+        for i, n in zip(B.suppliers.supplier_id, B.suppliers.supplier_name):
+            if norm_key(supplier) in (norm_key(i), norm_key(n)):
+                keys |= {norm_key(i), norm_key(n)}
+    return keys
+
+
+def supplier_name(B, s):
+    """Supplier display name for a value written on receipts (supplier code -> name via the suppliers table)."""
+    if B.has("suppliers", "supplier_id", "supplier_name"):
+        sp = B.suppliers
+        m = sp[sp.supplier_id.astype(str).map(norm_key) == norm_key(s)]
+        if len(m):
+            return m.supplier_name.iloc[0]
+    return s
+
+
+def supplier_metric(B, p, by="receipts"):
+    """Series supplier -> number of distinct non-cancelled receipts (by='receipts') or receipt money (by='amount')."""
+    pu = purchases_in(B, p)
+    if "supplier" not in pu.columns or pu["supplier"].isna().all():
+        raise Unanswerable("phiếu nhập không ghi nhà cung cấp")
+    pu = pu[pu.supplier.notna()]
+    if by == "receipts":
+        return pu.groupby("supplier").receipt_id.nunique()
+    if "amount" not in pu.columns or pu["amount"].isna().all():
+        raise Unanswerable("phiếu nhập không ghi tiền")
+    return pu.groupby("supplier").amount.sum()
+
+
+def main_supplier(B, p):
+    """Nhà cung cấp chính: most non-cancelled receipts in p (ties by code/name). Returns the supplier name."""
+    from .sales import rank
+    return supplier_name(B, rank(supplier_metric(B, p, "receipts"), 1)[0])
+
+
+def top_supplier(B, p):
+    """Nhà cung cấp nhập nhiều (tiền) nhất: highest receipt money in p. Returns the supplier name."""
+    from .sales import rank
+    return supplier_name(B, rank(supplier_metric(B, p, "amount"), 1)[0])
 
 
 def avg_purchase_price(B, pkey, p, unit=None):
@@ -174,3 +226,121 @@ def purchased_qty_base(B, pkey=None, p=None):
     if pkey is not None:
         pu = pu[pu.pkey == pkey]
     return float(pu.qty_base.sum())
+
+
+# ---------------------------------------------------------------- base units
+def base_units(B):
+    """Series pkey -> normalized base unit (catalog base_unit; else the unit written with factor 1 on lines/units)."""
+    out = {}
+    if "lines" in B.t and "unit" in B.lines.columns:
+        li = B.lines[B.lines.factor.fillna(1) == 1]
+        for k, g in li.groupby("pkey"):
+            u = g["unit"].dropna()
+            if len(u):
+                out[k] = norm_key(u.mode().iloc[0])
+    if "units" in B.t and "unit" in B.units.columns and "factor" in B.units.columns:
+        un = B.units[B.units.factor == 1]
+        if len(un):
+            keys = B._pkey(un)
+            for k, u in zip(keys, un["unit"]):
+                if isinstance(u, str):
+                    out[k] = norm_key(u)
+        if "base_unit" in B.units.columns:
+            keys = B._pkey(B.units)
+            for k, u in zip(keys, B.units["base_unit"]):
+                if isinstance(u, str) and u.strip():
+                    out[k] = norm_key(u)
+    if B.has("products", "base_unit"):
+        keys = B._pkey(B.products)
+        for k, u in zip(keys, B.products["base_unit"]):
+            if isinstance(u, str) and u.strip():
+                out[k] = norm_key(u)
+    return pd.Series(out, dtype=object)
+
+
+def unit_qty(B, p, unit, group=None, products=None):
+    """'Bán được bao nhiêu <đơn vị>': qty_base of valid sale lines of items whose BASE unit is `unit` (lines sold in
+    bigger units included, items with another base unit excluded)."""
+    li = B.lines_in(p, items_only=True)
+    bu = base_units(B)
+    keys = set(bu[bu == norm_key(unit)].index)
+    if not keys:
+        raise Unanswerable(f"không có mặt hàng có đơn vị cơ bản '{unit}'")
+    if group is not None:
+        keys &= B.products_in_group(group)
+    if products is not None:
+        keys &= set(products)
+    return float(li[li.pkey.isin(keys)].qty_base.sum())
+
+
+# ---------------------------------------------------------------- lots (pharmacy / expiry)
+def lot_stock(B, x=None):
+    """Lots received up to end of x with remaining base qty `rem` > 0. rem = qty_base_in - sold (lot_sales of
+    orders placed up to x) + returned. Columns: lot_id, pkey, expiry, rem, unit_cost_base (+ lot columns)."""
+    x = _d(x if x is not None else B.asof)
+    if "lots" in B.t:
+        lo = B.lots.copy()
+    elif B.has("purchases", "lot_id", "expiry"):
+        pu = purchases_in(B)
+        lo = pu.rename(columns={"qty_base": "qty_base_in"}).copy()
+        if "unit_cost" in lo.columns:
+            lo["unit_cost_base"] = lo["unit_cost"] / lo.get("factor", 1.0)
+        lo = lo.groupby("lot_id", as_index=False).agg({**{c: "first" for c in lo.columns if c not in ("lot_id", "qty_base_in")},
+                                                         "qty_base_in": "sum"})
+    else:
+        raise Unanswerable("không có dữ liệu lô / hạn dùng")
+    lo["lot_id"] = lo["lot_id"].astype(str)
+    lo["expiry"] = pd.to_datetime(lo["expiry"]).dt.normalize()
+    if "receipt_date" in lo.columns:
+        lo = lo[pd.to_datetime(lo["receipt_date"]).dt.normalize() <= x]
+    used = pd.Series(dtype=float)
+    if "lot_sales" in B.t:
+        ls = B.lot_sales.copy()
+        ls["lot_id"] = ls["lot_id"].astype(str)
+        od = B.orders.set_index("order_id").order_date
+        ls = ls[ls["order_id"].astype(str).map(od) <= x]
+        ret = ls["qty_base_returned"].fillna(0) if "qty_base_returned" in ls.columns else 0
+        used = (ls["qty_base"].fillna(0) - ret).groupby(ls["lot_id"]).sum()
+    elif "lots" in B.t and "qty_base_left" in lo.columns:
+        used = lo.set_index("lot_id")["qty_base_in"] - lo.set_index("lot_id")["qty_base_left"]
+    else:
+        raise Unanswerable("không có dữ liệu bán theo lô")
+    lo["rem"] = lo["qty_base_in"] - lo["lot_id"].map(used).fillna(0).values
+    lo["pkey"] = B._pkey(lo)
+    return lo[lo["rem"] > 1e-9]
+
+
+def expiring_lots(B, n=None, start=None, end=None):
+    """Lots still in stock today whose expiry is in [today, today+n] ('hết hạn trong N ngày tới'), or in
+    [start, end] when given."""
+    lo = lot_stock(B, B.asof)
+    a = _d(start) if start is not None else B.asof
+    b = _d(end) if end is not None else B.asof + pd.Timedelta(days=int(n))
+    return lo[(lo.expiry >= a) & (lo.expiry <= b)]
+
+
+def expiring_value(B, n=None, start=None, end=None):
+    """Tiền vốn of expiring lots: remaining qty x the lot's own cost per base unit."""
+    lo = expiring_lots(B, n, start, end)
+    if "unit_cost_base" not in lo.columns or (len(lo) and lo["unit_cost_base"].isna().all()):
+        raise Unanswerable("lô không ghi giá nhập")
+    return money((lo.rem * lo.unit_cost_base).sum())
+
+
+def expiring_products(B, n=None, start=None, end=None, names=True):
+    """Items having an expiring lot, earliest expiry first, ties by code."""
+    lo = expiring_lots(B, n, start, end)
+    g = lo.groupby("pkey").expiry.min().reset_index()
+    g["t"] = g.pkey.astype(str)
+    keys = list(g.sort_values(["expiry", "t"]).pkey)
+    return [B.product_name(k) for k in keys] if names else keys
+
+
+def nearest_expiry(B, pkey):
+    """Hạn của lô gần hết hạn nhất: among lots still in stock and not expired today, the earliest expiry
+    ('YYYY-MM-DD')."""
+    lo = lot_stock(B, B.asof)
+    lo = lo[(lo.pkey == pkey) & (lo.expiry >= B.asof)]
+    if lo.empty:
+        raise Unanswerable("không còn lô tồn chưa hết hạn")
+    return lo.expiry.min().strftime("%Y-%m-%d")

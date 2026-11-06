@@ -1,3 +1,12 @@
 .venv/
 .cache/
 runs/
+output/
+train/
+public_test/
+.env
+.git/
+src/local/llama.cpp/
+src/local/models/
+**/__pycache__/
+src/local/.server.pid

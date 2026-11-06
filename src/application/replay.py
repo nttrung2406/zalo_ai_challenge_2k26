@@ -8,10 +8,12 @@ from collections import defaultdict
 
 from ..domain.periods import set_calendar
 from ..domain.scoring import score_one
+from .pipeline import answer_env
 
 
 class ReplayRun:
-    def __init__(self, split, canon, sandbox, sink):
+    def __init__(self, split, canon, sandbox, sink, raw_source=None):
+        self.raw_source = raw_source
         self.split = split
         self.canon = canon
         self.sandbox = sandbox
@@ -26,13 +28,17 @@ class ReplayRun:
             by_biz[e["business_id"]].append(e)
         changed = 0
         for biz_id, es in sorted(by_biz.items()):
-            B = self.canon.business(self.split.business_dir(biz_id), es[0]["as_of_date"], rulebook)
+            biz_dir = self.split.business_dir(biz_id)
+            B = self.canon.business(biz_dir, es[0]["as_of_date"], rulebook)
+            env = None
+            if self.raw_source is not None:  # programs may read RAW / README like in a live run
+                env = answer_env(self.raw_source.load_raw(biz_dir), self.canon.readme(biz_dir))
             for e in es:
                 q = {k: e[k] for k in ("id", "business_id", "question", "as_of_date")}
                 codes = [h.get("code") for h in reversed(e.get("history") or []) if h.get("code")]
                 t0, record, code, res = time.time(), None, e.get("code"), {}
                 for c in dict.fromkeys(codes):  # unique, newest first
-                    res = self.sandbox.run(B, c, q["as_of_date"])
+                    res = self.sandbox.run(B, c, q["as_of_date"], env=env)
                     if "result" in res:
                         record, code = {"id": q["id"], **res["result"]}, c
                         break

@@ -257,3 +257,19 @@ WALKIN_KEYS = {"khach le", "kl", "le", "khach vang lai", "vang lai", "khach", "k
 
 def is_walkin(name):
     return _isnull(name) or norm_key(name) in WALKIN_KEYS
+
+
+_IMEI = re.compile(r"\d{14,17}")
+
+
+def parse_imeis(x):
+    """IMEI cell -> tuple of IMEIs. Dual-SIM phones carry two in one cell ('352349850689238 / 355905236706801');
+    numeric cells may come back as floats ('3.5e14' or '352349850689238.0')."""
+    if _isnull(x):
+        return ()
+    if isinstance(x, float) and x.is_integer():
+        x = int(x)
+    s = str(x).strip()
+    if s.endswith(".0"):
+        s = s[:-2]
+    return tuple(dict.fromkeys(_IMEI.findall(s)))

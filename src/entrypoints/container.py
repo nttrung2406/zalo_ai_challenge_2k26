@@ -28,8 +28,17 @@ class Container:
     @property
     def llm(self):
         if self._llm is None:
-            gem = GeminiLLM(self.s.api_key, self.s.models, usage_path=os.path.join(self.s.llm_cache_dir, "usage.jsonl"))
-            self._llm = CachedLLM(gem, self.s.llm_cache_dir, enabled=self.s.llm_cache)
+            usage = os.path.join(self.s.llm_cache_dir, "usage.jsonl")
+            if self.s.provider == "local":  # llama.cpp server started by src/local/run.sh
+                from ..adapters.llm.llamacpp import LlamaCppLLM
+                inner = LlamaCppLLM(self.s.local_url, self.s.local_model, usage_path=usage,
+                                    max_tokens=self.s.local_max_tokens)
+            elif self.s.anthropic_key:  # preferred when an Anthropic key is configured
+                from ..adapters.llm.anthropic_llm import AnthropicLLM
+                inner = AnthropicLLM(self.s.anthropic_key, self.s.anthropic_models, usage_path=usage)
+            else:
+                inner = GeminiLLM(self.s.api_key, self.s.models, usage_path=usage)
+            self._llm = CachedLLM(inner, self.s.llm_cache_dir, enabled=self.s.llm_cache)
         return self._llm
 
     def raw_source(self):
@@ -39,8 +48,10 @@ class Container:
         return FileLoaderRepository(self.s.loaders_dir, self.s.cache_dir, self.s.fixed_loaders_dir)
 
     def loader_generator(self, log=None):
+        from ..application.loader_audit import LoaderAuditor
+        auditor = LoaderAuditor(self.llm, InProcessLoaderRunner(), log=log or self.log)
         return LoaderGenerationService(self.llm, self.raw_source(), self.loader_repo(), InProcessLoaderRunner(),
-                                       log=log or self.log)
+                                       log=log or self.log, auditor=auditor)
 
     def canonicalization(self, log=None):
         return CanonicalizationService(self.loader_generator(log), self.raw_source(), self.loader_repo(),
@@ -49,8 +60,12 @@ class Container:
     def example_repo(self, path=None):
         return JsonlExampleRepository(path or self.s.example_bank)
 
-    def run_split(self, split_dir, out_dir, bank_path=None, batch_size=8, max_fix=1):
+    def run_split(self, split_dir, out_dir, bank_path=None, batch_size=8, max_fix=1, review=True):
         sink = JsonlResultSink(out_dir)
-        qa = QuestionAnsweringService(self.llm, ForkSandbox(), log=sink.log, batch_size=batch_size, max_fix=max_fix)
+        ms = self.llm.models
+        voters = [None] + [ms[n % len(ms):] + ms[:n % len(ms)] for n in range(1, self.s.voters)]
+        qa = QuestionAnsweringService(self.llm, ForkSandbox(), log=sink.log, batch_size=batch_size, max_fix=max_fix,
+                                      review=review, voters=voters, review_models=self.s.review_models)
         retriever = ExampleRetriever(self.example_repo(bank_path).items())
-        return RunSplit(DirectorySplit(split_dir), self.canonicalization(sink.log), qa, sink, retriever), sink
+        return RunSplit(DirectorySplit(split_dir), self.canonicalization(sink.log), qa, sink, retriever,
+                        raw_source=self.raw_source()), sink

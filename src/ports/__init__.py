@@ -42,8 +42,9 @@ class LoaderRunner(Protocol):
 
 
 class CodeSandbox(Protocol):
-    def run(self, B: Any, code: str, asof: str, timeout: float = 60) -> dict:
-        """Run one answer program. Returns {"result": record} or {"error": message}, plus "sec"."""
+    def run(self, B: Any, code: str, asof: str, timeout: float = 60, env: dict | None = None) -> dict:
+        """Run one answer program with optional extra globals `env` (e.g. RAW, README).
+        Returns {"result": record} or {"error": message}, plus "sec" and optionally "stdout"."""
 
 
 class SplitRepository(Protocol):

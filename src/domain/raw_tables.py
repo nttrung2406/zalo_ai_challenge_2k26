@@ -66,8 +66,10 @@ def sheet_month(key):
 
 def loader_namespace():
     """Globals available to generated loader modules (documented in the loader prompt's HELPERS_DOC)."""
-    ns = dict(pd=pd, np=np, re=re, table=table, stack=stack, sheet_year=sheet_year, sheet_month=sheet_month)
+    from .schema import finalize_tables
+    ns = dict(pd=pd, np=np, re=re, table=table, stack=stack, sheet_year=sheet_year, sheet_month=sheet_month,
+              finalize_tables=finalize_tables)
     for n in ("parse_money", "parse_number", "split_qty_unit", "parse_date", "parse_time", "money_series",
-              "number_series", "date_series", "norm_key", "strip_accents", "split_phone", "is_walkin", "_isnull"):
+              "number_series", "date_series", "norm_key", "strip_accents", "split_phone", "is_walkin", "parse_imeis", "_isnull"):
         ns[n] = getattr(P, n)
     return ns

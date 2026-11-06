@@ -7,3 +7,12 @@ __pycache__/
 runs/
 train/
 public_test/
+img/
+public_test/
+Data.md
+Description.md
+Evaluation.md
+output/
+src/local/llama.cpp/
+src/local/models/
+src/local/.server.pid

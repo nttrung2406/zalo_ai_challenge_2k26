@@ -4,6 +4,7 @@ python -m src run --split train --out runs/x [--biz biz_111,biz_115] [--limit 20
 python -m src run --split /data --out /result --finalize          # inference (Docker)
 python -m src gen-loader train/data/biz_111 [...] [--force]
 python -m src build-bank runs/x [runs/y ...] [--bank f.jsonl]
+python -m src bank-from-codes --split public_test --answers runs/claude/submission.jsonl runs/claude/codes/*.json
 python -m src score train/answers.jsonl runs/x/submission.jsonl [--questions q.jsonl]
 python -m src merge --split public_test --out runs/pub runs/pub/parts/*   # merge per-business runs
 python -m src replay --split public_test --out runs/pub_v2 runs/pub/parts/*   # re-run logged code, no LLM
@@ -26,8 +27,12 @@ def _split_path(p):
 
 def cmd_run(a):
     from .container import Container
-    run, sink = Container().run_split(_split_path(a.split), a.out, a.bank, a.batch, a.max_fix)
+    c = Container()
+    run, sink = c.run_split(_split_path(a.split), a.out, a.bank, a.batch, a.max_fix, review=not a.no_review)
     run(set(a.biz.split(",")) if a.biz else None, a.limit)
+    calls = dict(run.qa.calls)
+    n = len(sink.records())
+    sink.log(f"LLM calls this run (cached ones included): {calls} total={sum(calls.values())}; answers on file={n}")
     if a.finalize:
         from ..adapters.storage.split_dir import DirectorySplit
         ids = [q["id"] for q in DirectorySplit(_split_path(a.split)).questions()]
@@ -52,6 +57,49 @@ def cmd_build_bank(a):
     items = verified_examples(e for d in a.run_dirs for e in read_run_logs(d))
     Container().example_repo(a.bank).save(items)
     print(f"{len(items)} examples")
+
+
+def cmd_bank_from_codes(a):
+    """Example bank from hand-written {qid: code} files: keep portable programs that reproduce the reference answer."""
+    from ..adapters.sandbox.fork_sandbox import ForkSandbox
+    from ..adapters.storage.jsonl import load_jsonl
+    from ..adapters.storage.split_dir import DirectorySplit
+    from ..application.examples import bank_candidates
+    from ..domain.periods import set_calendar
+    from ..domain.scoring import score_one
+    from .container import Container
+    split = DirectorySplit(_split_path(a.split))
+    set_calendar(split.calendar())
+    qs = {q["id"]: q for q in split.questions()}
+    refs = {r["id"]: r for r in load_jsonl(a.answers)}
+    codes = {}
+    for f in a.code_files:
+        codes.update(json.load(open(f, encoding="utf-8")))
+    cands = bank_candidates(codes, qs, refs)
+    print(f"{len(codes)} programs -> {len(cands)} portable candidates")
+    keep = cands
+    if not a.no_verify:
+        c, sb, keep = Container(), ForkSandbox(), []
+        canon = c.canonicalization(lambda m: None)
+        by_biz = {}
+        for e in cands:
+            by_biz.setdefault(e["business_id"], []).append(e)
+        for biz, es in sorted(by_biz.items()):
+            try:
+                B = canon.business(split.business_dir(biz), es[0]["as_of_date"], split.rulebook())
+            except Exception as ex:  # noqa: BLE001
+                print(f"[{biz}] cannot load: {ex!r}")
+                continue
+            ok = 0
+            for e in es:
+                res = sb.run(B, e["code"], e["as_of_date"])
+                if "result" in res and score_one(refs[e["id"]], {"id": e["id"], **res["result"]}) == 1:
+                    keep.append(e)
+                    ok += 1
+            print(f"[{biz}] {ok}/{len(es)} verified")
+    c = Container()
+    c.example_repo(a.bank).save(keep)
+    print(f"{len(keep)} examples -> {a.bank or c.s.example_bank}")
 
 
 def cmd_score(a):
@@ -100,7 +148,8 @@ def cmd_replay(a):
     entries = [e for d in a.runs for e in read_run_logs(d)]
     if a.biz:
         entries = [e for e in entries if e["business_id"] in a.biz.split(",")]
-    ReplayRun(split, Container().canonicalization(sink.log), ForkSandbox(), sink)(entries)
+    c = Container()
+    ReplayRun(split, c.canonicalization(sink.log), ForkSandbox(), sink, raw_source=c.raw_source())(entries)
 
 
 def cmd_context(a):
@@ -135,7 +184,8 @@ def cmd_exec_codes(a):
     if a.fresh and os.path.exists(os.path.join(a.out, "submission.jsonl")):
         os.remove(os.path.join(a.out, "submission.jsonl"))
     sink = JsonlResultSink(a.out, echo=False)
-    ReplayRun(split, Container().canonicalization(sink.log), ForkSandbox(), sink)(entries)
+    c = Container()
+    ReplayRun(split, c.canonicalization(sink.log), ForkSandbox(), sink, raw_source=c.raw_source())(entries)
     recs = {r["id"]: r for r in sink.records()}
     for e in entries:
         r = recs.get(e["id"], {})
@@ -168,6 +218,7 @@ def main(argv=None):
     r.add_argument("--bank")
     r.add_argument("--batch", type=int, default=8)
     r.add_argument("--max-fix", type=int, default=1)
+    r.add_argument("--no-review", action="store_true", help="skip the reviewer call (old behaviour)")
     r.add_argument("--finalize", action="store_true", help="rewrite submission with one line per question")
     r.set_defaults(fn=cmd_run)
     g = sub.add_parser("gen-loader")
@@ -178,6 +229,13 @@ def main(argv=None):
     b.add_argument("run_dirs", nargs="+")
     b.add_argument("--bank")
     b.set_defaults(fn=cmd_build_bank)
+    bc = sub.add_parser("bank-from-codes")
+    bc.add_argument("code_files", nargs="+")
+    bc.add_argument("--split", required=True)
+    bc.add_argument("--answers", required=True)
+    bc.add_argument("--bank")
+    bc.add_argument("--no-verify", action="store_true")
+    bc.set_defaults(fn=cmd_bank_from_codes)
     s = sub.add_parser("score")
     s.add_argument("answers")
     s.add_argument("submission")
