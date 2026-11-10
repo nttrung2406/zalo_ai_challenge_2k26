@@ -18,7 +18,7 @@ from ..domain.schema import quality_warnings, summarize, validate
 from .llm_text import extract_code
 from .loader_audit import audit_facts, compare_metrics
 from .profiling import detect_header, header_names, profile_tables
-from .prompts.loader import SYSTEM, audit_review_prompt, loader_prompt, review_prompt
+from .prompts.loader import LIBRARY_SEED_NOTE, SYSTEM, audit_review_prompt, loader_prompt, review_prompt
 
 
 class TrackingRaw(dict):
@@ -207,7 +207,9 @@ def _report(tables, notes):
 
 
 class LoaderGenerationService:
-    def __init__(self, llm, raw_source, repo, runner, log=print, max_rounds=4, auditor=None, audit_rounds=2):
+    def __init__(self, llm, raw_source, repo, runner, log=print, max_rounds=4, auditor=None, audit_rounds=2,
+                 matcher=None):
+        self.matcher = matcher  # LoaderMatcher over the train loader library (None = always generate)
         self.llm = llm
         self.raw_source = raw_source
         self.repo = repo
@@ -223,10 +225,22 @@ class LoaderGenerationService:
         code = None if force else self.repo.get_code(biz_id)
         if code is not None:
             return code
+        seed = None
+        if self.matcher is not None:
+            raw = self.raw_source.load_raw(biz_dir)
+            readme = self.raw_source.readme(biz_dir) or ""
+            accepted, seed, report = self.matcher.match(biz_id, raw, readme, unused_files, unrepresented_columns,
+                                                        tracking=TrackingRaw)
+            self.repo.save_report(biz_id, "library", "\n".join(report) or "no similar library loader")
+            if accepted is not None:
+                self.log(f"[{biz_id}] using a library loader as is (no LLM)")
+                self.repo.save_code(biz_id, with_finalizer(accepted))
+                return with_finalizer(accepted)
         strong = [m for m in self.llm.models if "lite" not in m]
         best, best_score = None, None
         for attempt, models in enumerate((None, strong, strong)):
-            code, score = self._generate_once(biz_dir, biz_id, rulebook, models, attempt)
+            code, score = self._generate_once(biz_dir, biz_id, rulebook, models, attempt,
+                                              seed_code=seed if attempt == 0 else None)
             if best_score is None or score > best_score:
                 best, best_score = code, score
             if score[0] == 1 and score[1] == 0:
@@ -234,18 +248,21 @@ class LoaderGenerationService:
             self.log(f"[{biz_id}] attempt {attempt} not clean (score {score}); retrying from scratch")
         self.repo.save_code(biz_id, with_finalizer(best))
         self.log(f"[{biz_id}] final loader score {best_score}")
-        return best
+        return with_finalizer(best)  # same code as the repository returns later (tables cached under one key)
 
-    def _generate_once(self, biz_dir, biz_id, rulebook, models, attempt):
+    def _generate_once(self, biz_dir, biz_id, rulebook, models, attempt, seed_code=None):
         readme = self.raw_source.readme(biz_dir) or "(no README)"
         raw = self.raw_source.load_raw(biz_dir)
         profile = profile_tables(raw)
         facts = profile_facts(profile)
         raw = TrackingRaw(raw)
         convo = [{"role": "user", "text": loader_prompt(biz_id, readme, profile, rulebook)}]
-        text, model = self.llm.generate(convo, system=SYSTEM, temperature=0.2 + 0.2 * attempt,
-                                        tag=f"loader:{biz_id}:{attempt}", models=models)
-        code = extract_code(text)
+        if seed_code:  # a similar business's loader that runs but fails a check: repair it instead of writing anew
+            code, model = strip_finalizer(seed_code), "library"
+        else:
+            text, model = self.llm.generate(convo, system=SYSTEM, temperature=0.2 + 0.2 * attempt,
+                                            tag=f"loader:{biz_id}:{attempt}", models=models)
+            code = extract_code(text)
         best, best_score, best_tables = None, None, None
         allow = row_allowance(facts)
         max_rows = 0  # most orders+lines rows produced by a clean version so far
@@ -339,6 +356,8 @@ class LoaderGenerationService:
             else:
                 reviews_left -= 1
                 prompt = review_prompt(rep)
+            if seed_code and rnd == 0:  # first feedback on a borrowed library loader: say what it is
+                prompt = LIBRARY_SEED_NOTE + prompt
             convo.append({"role": "user", "text": prompt})
             text, model = self.llm.generate(convo, system=SYSTEM, temperature=0.2,
                                             tag=f"loader-{kind}{rnd}:{biz_id}:{attempt}", models=models)

@@ -4,7 +4,7 @@ import pandas as pd
 from src.adapters.sandbox.loader_runner import InProcessLoaderRunner
 from src.adapters.storage.loader_repo import FileLoaderRepository
 from src.application.loader_audit import LoaderAuditor, canonical_metrics, compare_metrics
-from src.application.loader_generation import LoaderGenerationService
+from src.application.loader_generation import LoaderGenerationService, strip_finalizer
 from src.application.profiling import profile_tables
 from src.domain.schema import quality_warnings
 
@@ -97,7 +97,7 @@ def test_auditor_loop_fixes_forward_filled_status(tmp_path):
     gen = LoaderGenerationService(llm, FakeRaw(), repo, runner, log=lambda m: None, max_rounds=2,
                                   auditor=LoaderAuditor(llm, runner, log=lambda m: None))
     code = gen.ensure(str(tmp_path / "biz_x"), "rules")
-    assert code.strip() == FIXED.strip()
+    assert strip_finalizer(code).strip() == FIXED.strip()
     assert [t.split(":")[0] for t in llm.calls] == ["loader", "audit0", "audit-recheck", "loader-audit0",
                                                      "loader-review1"]
     tables, _ = runner.run(code, RAW)
@@ -124,7 +124,7 @@ def test_wrong_auditor_corrects_itself_on_recheck(tmp_path):
     llm = Gen(recheck_reply=f"```python\n{AUDIT}\n```", audit=wrong)
     gen = LoaderGenerationService(llm, FakeRaw(), repo, runner, log=lambda m: None, max_rounds=2,
                                   auditor=LoaderAuditor(llm, runner, log=lambda m: None))
-    assert gen.ensure(str(tmp_path / "biz_y"), "rules").strip() == FIXED.strip()
+    assert strip_finalizer(gen.ensure(str(tmp_path / "biz_y"), "rules")).strip() == FIXED.strip()
     assert [t.split(":")[0] for t in llm.calls] == ["loader", "audit0", "audit-recheck", "loader-review0"]
 
 
@@ -159,3 +159,28 @@ def test_profile_flags_sparse_note_and_duplicates():
     p = profile_tables(raw)
     assert "REPEATED HEADER" in p and "EXACT DUPLICATES" in p and "NEVER forward-fill" in p
     assert "'trả lại hàng'" in p
+
+
+class SeedMatcher:
+    """Stands in for LoaderMatcher: nothing accepted, BUGGY offered as the near-miss seed."""
+
+    def match(self, biz_id, raw, readme, unused_files, unrepresented_columns, tracking=None):
+        return None, BUGGY, ["library biz_z sim=0.90 column map: problems"]
+
+
+def test_library_near_miss_is_repaired_instead_of_written_from_scratch(tmp_path):
+    class SeedLLM(FakeLLM):
+        def generate(self, prompt, system=None, temperature=0.2, models=None, tag="", json_mode=False):
+            if tag.startswith("loader-"):
+                self.first_review = getattr(self, "first_review", prompt[-1]["text"])
+            return super().generate(prompt, system, temperature, models, tag, json_mode)
+
+    llm, runner = SeedLLM(), InProcessLoaderRunner()
+    repo = FileLoaderRepository(str(tmp_path / "loaders"), str(tmp_path))
+    gen = LoaderGenerationService(llm, FakeRaw(), repo, runner, log=lambda m: None, max_rounds=2,
+                                  auditor=LoaderAuditor(llm, runner, log=lambda m: None), matcher=SeedMatcher())
+    code = gen.ensure(str(tmp_path / "biz_s"), "rules")
+    assert not any(t.startswith("loader:") for t in llm.calls)  # no from-scratch generation call
+    assert "NOT written for this business" in llm.first_review
+    assert strip_finalizer(code).strip() == FIXED.strip()  # the audit loop still repaired the seed
+    assert "library biz_z" in open(tmp_path / "loaders" / "biz_s.library.report.txt").read()

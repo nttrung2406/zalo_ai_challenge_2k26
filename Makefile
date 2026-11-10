@@ -7,7 +7,7 @@ MODE ?= $(shell sed -n 's/^MODE=//p' .env 2>/dev/null | tail -1 | tr -d '"'"'"' 
 CLEAN_AFTER_RUN ?= $(shell sed -n 's/^CLEAN_AFTER_RUN=//p' .env 2>/dev/null | tail -1 | tr -d '"'"'"' \r')
 PYTHON ?= python3
 
-.PHONY: help env setup run api local local-setup local-run test clean clean-all
+.PHONY: help env setup run api local local-setup local-run test clean clean-all submission submission-export submission-test score
 
 help:
 	@echo "DataMate agent"
@@ -18,6 +18,10 @@ help:
 	@echo "  make api           API mode: build the Docker image (src/external_api) and run it"
 	@echo "  make local         local mode: download llama.cpp + GGUF model (src/local), serve it, run"
 	@echo "  make local-setup   local mode: only download llama.cpp and the model"
+	@echo "  make submission    offline vLLM + Qwen3-14B image zaic2026_datamate_ntrung:final (see README)"
+	@echo "  make submission-export   ... and docker save | pigz -> .tar.gz + .md5"
+	@echo "  make submission-test     GPU machine: scoring command on public_test, checks, PA vs runs/claude_v3"
+	@echo "  make score OUT=dir  PA of dir/submission.jsonl against runs/claude_v3 (best public answers)"
 	@echo "  make test          run the unit tests"
 	@echo "  make clean         remove llama.cpp package, Python caches, pickled tables"
 	@echo "  make clean-all     also remove model weights, the cache dir, .venv and the Docker image"
@@ -65,3 +69,21 @@ clean:
 
 clean-all:
 	bash scripts/clean.sh --all
+
+models/Qwen3-14B/model-00008-of-00008.safetensors:
+	bash scripts/download_model.sh
+
+submission: models/Qwen3-14B/model-00008-of-00008.safetensors
+	python3 training_code/data_generation/make_manifest.py
+	bash scripts/build_submission.sh
+
+submission-export: models/Qwen3-14B/model-00008-of-00008.safetensors
+	python3 training_code/data_generation/make_manifest.py
+	EXPORT=1 bash scripts/build_submission.sh
+
+submission-test:
+	bash scripts/test_submission.sh
+
+OUT ?= output
+score:
+	.venv/bin/python -m src score runs/claude_v3/submission.jsonl $(OUT)/submission.jsonl

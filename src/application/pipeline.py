@@ -57,7 +57,7 @@ class RunSplit:
         except Exception as e:  # noqa: BLE001
             log(f"[{biz_id}] LOADER FAILED: {e!r}; abstaining on {len(qs)} questions")
             for q in qs:
-                self._write(q, {"id": q["id"], "type": "abstain"}, None, [], 0, refs)
+                self._write(q, {"id": q["id"], "type": "abstain"}, None, [], time.time() - t0, refs)
             return
         log(f"[{biz_id}] loaded in {time.time() - t0:.1f}s; {len(qs)} questions")
         readme = self.canon.readme(biz_dir)
@@ -78,15 +78,16 @@ class RunSplit:
             chunk = qs[i:i + bs]
             tq = time.time()
             res = self.qa.solve(B, readme, rulebook, chunk, ex_fn, env=env, raw=raw)
-            el = (time.time() - tq) / max(1, len(chunk))
+            el = time.time() - tq  # each question is timed from when its batch starts (submission guide 3.3)
             for q in chunk:
                 r = res[q["id"]]
-                self._write(q, r["record"], r["code"], r["history"], el, refs)
+                self._write(q, r["record"], r["code"], r["history"], el, refs,
+                            extra={k: r.get(k) for k in ("thinking", "output", "stdout")})
 
-    def _write(self, q, record, code, history, elapsed, refs):
+    def _write(self, q, record, code, history, elapsed, refs, extra=None):
         ref = refs.get(q["id"])
         score = score_one(ref, record) if ref else None
-        self.sink.write(q, record, code, history, elapsed, ref=ref, score=score)
+        self.sink.write(q, record, code, history, elapsed, ref=ref, score=score, extra=extra)
 
     def _report(self, label, refs, ids, full=False):
         subs = [s for s in self.sink.records() if s["id"] in ids]

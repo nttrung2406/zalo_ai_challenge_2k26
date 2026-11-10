@@ -29,10 +29,11 @@ class Container:
     def llm(self):
         if self._llm is None:
             usage = os.path.join(self.s.llm_cache_dir, "usage.jsonl")
-            if self.s.provider == "local":  # llama.cpp server started by src/local/run.sh
-                from ..adapters.llm.llamacpp import LlamaCppLLM
-                inner = LlamaCppLLM(self.s.local_url, self.s.local_model, usage_path=usage,
-                                    max_tokens=self.s.local_max_tokens)
+            if self.s.provider == "local":  # vLLM (predict.sh) or llama.cpp (src/local/run.sh) on this machine
+                from ..adapters.llm.openai_compat import OpenAICompatLLM
+                inner = OpenAICompatLLM(self.s.local_url, self.s.local_model, usage_path=usage,
+                                        max_tokens=self.s.local_max_tokens, sampling=self.s.local_sampling,
+                                        extra_body=self.s.local_extra_body)
             elif self.s.anthropic_key:  # preferred when an Anthropic key is configured
                 from ..adapters.llm.anthropic_llm import AnthropicLLM
                 inner = AnthropicLLM(self.s.anthropic_key, self.s.anthropic_models, usage_path=usage)
@@ -49,9 +50,17 @@ class Container:
 
     def loader_generator(self, log=None):
         from ..application.loader_audit import LoaderAuditor
+        from ..application.loader_generation import with_finalizer
+        from ..application.loader_library import LoaderMatcher
         auditor = LoaderAuditor(self.llm, InProcessLoaderRunner(), log=log or self.log)
+        matcher = LoaderMatcher(self.loader_library(), InProcessLoaderRunner(), log=log or self.log,
+                                prepare=with_finalizer) if self.s.use_library else None
         return LoaderGenerationService(self.llm, self.raw_source(), self.loader_repo(), InProcessLoaderRunner(),
-                                       log=log or self.log, auditor=auditor)
+                                       log=log or self.log, auditor=auditor, matcher=matcher)
+
+    def loader_library(self):
+        from ..adapters.storage.loader_library import FileLoaderLibrary
+        return FileLoaderLibrary(self.s.loader_library)
 
     def canonicalization(self, log=None):
         return CanonicalizationService(self.loader_generator(log), self.raw_source(), self.loader_repo(),

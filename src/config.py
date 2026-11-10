@@ -8,10 +8,14 @@
   DM_REVIEW_MODELS   comma list of models for the reviewer (default: DM_MODELS)
   ANTHROPIC_API_KEY  when set, Claude (AnthropicLLM) is used instead of Gemini
   DM_ANTHROPIC_MODELS  comma list of Claude models (default claude-opus-5-5)
-  DM_PROVIDER        api (default: Gemini / Claude over the network) or local (llama.cpp llama-server)
-  LOCAL_LLM_URL      OpenAI-compatible base URL of llama-server (default http://127.0.0.1:8080/v1)
-  LOCAL_MODEL_ALIAS  model name reported by / sent to llama-server (default local)
+  DM_PROVIDER        api (default: Gemini / Claude over the network) or local (vLLM / llama.cpp on this machine)
+  LOCAL_LLM_URL      OpenAI-compatible base URL of the local server (default http://127.0.0.1:8080/v1)
+  LOCAL_MODEL_ALIAS  model name served by the local server (default local)
   LOCAL_MAX_TOKENS   max tokens generated per call in local mode (default 4096)
+  LOCAL_TEMPERATURE, LOCAL_TOP_P, LOCAL_TOP_K, LOCAL_MIN_P, LOCAL_SEED
+                     when set, pin these sampling settings on every local call (reproducible runs)
+  DM_LOADER_LIBRARY  folder of reusable train loaders (default src/loader_library); DM_LIBRARY=0 disables reuse
+  LOCAL_ENABLE_THINKING  1/0: pass chat_template_kwargs.enable_thinking (Qwen3 thinking mode); unset = model default
 """
 import os
 from dataclasses import dataclass, field
@@ -31,6 +35,21 @@ def _models():
     return [m.strip() for m in os.environ.get("DM_MODELS", ",".join(DEFAULT_MODELS)).split(",") if m.strip()]
 
 
+def _local_sampling():
+    out = {}
+    for env, key, cast in (("LOCAL_TEMPERATURE", "temperature", float), ("LOCAL_TOP_P", "top_p", float),
+                           ("LOCAL_TOP_K", "top_k", int), ("LOCAL_MIN_P", "min_p", float), ("LOCAL_SEED", "seed", int)):
+        v = os.environ.get(env, "").strip()
+        if v:
+            out[key] = cast(v)
+    return out
+
+
+def _local_extra_body():
+    v = os.environ.get("LOCAL_ENABLE_THINKING", "").strip()
+    return {"chat_template_kwargs": {"enable_thinking": v not in ("0", "false", "no")}} if v else {}
+
+
 @dataclass
 class Settings:
     cache_dir: str = field(default_factory=lambda: os.environ.get("DM_CACHE", os.path.join(ROOT, ".cache")))
@@ -46,8 +65,13 @@ class Settings:
     local_url: str = field(default_factory=lambda: os.environ.get("LOCAL_LLM_URL", "http://127.0.0.1:8080/v1"))
     local_model: str = field(default_factory=lambda: os.environ.get("LOCAL_MODEL_ALIAS", "local"))
     local_max_tokens: int = field(default_factory=lambda: int(os.environ.get("LOCAL_MAX_TOKENS", "4096")))
+    local_sampling: dict = field(default_factory=lambda: _local_sampling())
+    local_extra_body: dict = field(default_factory=lambda: _local_extra_body())
     example_bank: str = os.path.join(ROOT, "src", "example_bank.jsonl")
     fixed_loaders_dir: str = os.path.join(ROOT, "src", "loaders")
+    loader_library: str = field(default_factory=lambda: os.environ.get(
+        "DM_LOADER_LIBRARY", os.path.join(ROOT, "src", "loader_library")))
+    use_library: bool = field(default_factory=lambda: os.environ.get("DM_LIBRARY", "1") != "0")
 
     @property
     def llm_cache_dir(self):

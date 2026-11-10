@@ -142,6 +142,9 @@ class QuestionAnsweringService:
             with ThreadPoolExecutor(len(self.voters)) as pool:
                 per_voter = list(pool.map(lambda v: self._batch_codes(B.biz_id, ctx, rulebook, qs, ex, i, v),
                                           self.voters))
+            # model reasoning per question, in call order (a batch call's reasoning covers every question in it)
+            think = {q["id"]: [t for _, t in per_voter if t] for q in qs}
+            per_voter = [codes for codes, _ in per_voter]
             best, hist = {}, {q["id"]: [] for q in qs}
             for q in qs:
                 tries = []
@@ -151,30 +154,33 @@ class QuestionAnsweringService:
                 hist[q["id"]].extend(tries)
                 best[q["id"]] = vote(tries) if len(tries) > 1 else tries[0]
             if self.review:
-                self._review_rounds(B, ctx, rulebook, qs, ex, scale, env, best, hist)
+                self._review_rounds(B, ctx, rulebook, qs, ex, scale, env, best, hist, think)
             for q in qs:
                 a = best[q["id"]]
                 rec = {"id": q["id"], **a.res["result"]} if "result" in a.res else {"id": q["id"], "type": "abstain"}
-                out[q["id"]] = {"record": rec, "code": a.code,
+                out[q["id"]] = {"record": rec, "code": a.code, "thinking": think[q["id"]] or None,
+                                "output": a.res.get("result", a.res.get("error")), "stdout": a.res.get("stdout"),
                                 "history": [{"stage": h.stage, "code": h.code, "flags": [m for _, m in h.flags],
                                              **h.res} for h in hist[q["id"]]]}
         return out
 
     # ------------------------------------------------------------------ steps
     def _llm(self, prompt, tag, temperature, models=None):
+        """-> (text, model, thinking); thinking is the model's reasoning for this call, or None."""
         self.calls[tag.split(":")[0]] += 1
-        return self.llm.generate(prompt, system=SYSTEM, temperature=temperature, tag=tag, json_mode=False,
-                                 models=models)
+        text, model = self.llm.generate(prompt, system=SYSTEM, temperature=temperature, tag=tag, json_mode=False,
+                                        models=models)
+        return text, model, getattr(self.llm, "last_thinking", lambda: None)()
 
     def _batch_codes(self, biz_id, ctx, rulebook, qs, ex, i, models=None):
-        t0, codes, model = time.time(), {}, None
+        t0, codes, model, thinking = time.time(), {}, None, None
         try:
-            text, model = self._llm(batch_prompt(ctx, rulebook, qs, ex), f"batch:{biz_id}", 0.1, models)
+            text, model, thinking = self._llm(batch_prompt(ctx, rulebook, qs, ex), f"batch:{biz_id}", 0.1, models)
             codes = extract_json(text)
         except Exception as e:  # noqa: BLE001
             self.log(f"[{biz_id}] batch {i} LLM/parse error: {e}")
         self.log(f"[{biz_id}] batch {i}-{i + len(qs)} codes={len(codes)} {time.time() - t0:.0f}s model={model}")
-        return codes if isinstance(codes, dict) else {}
+        return (codes if isinstance(codes, dict) else {}), thinking
 
     def _run(self, B, code, asof, env):
         if not code or not isinstance(code, str):
@@ -193,7 +199,7 @@ class QuestionAnsweringService:
             flags = [(s, m + hint) for s, m in flags]
         return _Attempt(code, res, flags, stage)
 
-    def _review_rounds(self, B, ctx, rulebook, qs, ex, scale, env, best, hist):
+    def _review_rounds(self, B, ctx, rulebook, qs, ex, scale, env, best, hist, think=None):
         todo = list(qs)
         for rnd in range(1 + self.max_fix):
             if rnd > 0:  # later rounds: only what is still broken / severely flagged
@@ -207,8 +213,11 @@ class QuestionAnsweringService:
                       "alts": [{"code": a.code, "result": _show(a.res, 300)} for a in best[q["id"]].alts]}
                      for q in todo]
             try:
-                text, _ = self._llm(review_prompt(ctx, rulebook, items, ex), f"review{rnd}:{B.biz_id}:{qs[0]['id']}",
-                                    0.2, self.review_models)
+                text, _, thinking = self._llm(review_prompt(ctx, rulebook, items, ex),
+                                              f"review{rnd}:{B.biz_id}:{qs[0]['id']}", 0.2, self.review_models)
+                if thinking and think is not None:
+                    for q in todo:
+                        think[q["id"]].append(thinking)
                 revised = extract_json(text)
             except Exception as e:  # noqa: BLE001
                 self.log(f"[{B.biz_id}] review{rnd} LLM/parse error: {e}")

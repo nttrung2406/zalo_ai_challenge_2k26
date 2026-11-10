@@ -36,6 +36,15 @@ class LoaderRepository(Protocol):
     def save_tables(self, biz_id: str, code: str, tables: Tables, notes: str) -> None: ...
 
 
+class LoaderLibrary(Protocol):
+    """Reviewed loaders of TRAIN businesses, reused for new businesses with the same file layout."""
+
+    def entries(self) -> list[dict]:
+        """[{"name": biz_id, "code": loader source, "signature": {"stems": [...], "headers": [...]}}]"""
+
+    def add(self, name: str, code: str, signature: dict) -> None: ...
+
+
 class LoaderRunner(Protocol):
     def run(self, code: str, raw: Tables) -> tuple[Tables, str]:
         """Execute a loader module's load(raw); return (tables, NOTES)."""

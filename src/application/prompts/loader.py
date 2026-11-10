@@ -148,3 +148,15 @@ raw files could provide (payments, purchases, stock, lots, price history, expens
 
 If everything is correct and complete, reply exactly `OK`. Otherwise return the FULL corrected module (same file
 keys and columns as before, only targeted fixes) in one ```python block."""
+
+
+LIBRARY_SEED_NOTE = """NOTE: the loader below was NOT written for this business. It is the loader of a business exported from
+the same template (same kind of files), reused here. When it ends with a `_DM_COLUMN_MAP` block, this business's raw
+columns were renamed to the names that loader expects (per raw table: "rename" = this business's column index ->
+expected name, "add" = expected columns this business lacks (left empty), "values" = raw values replaced by the
+template's words, "drop_summary_rows" = subtotal rows removed). The report shows what still does not fit this business.
+Make targeted fixes only: correct wrong entries of `_DM_COLUMN_MAP` (e.g. two columns swapped), add the status /
+payment values this business writes differently, handle rows this business has and the template did not. Keep
+everything that already works.
+
+"""

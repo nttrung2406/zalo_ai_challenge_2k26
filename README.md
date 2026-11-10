@@ -1,131 +1,234 @@
-# DataMate agent
+# DataMate agent: Zalo AI Challenge 2026
 
-Answers Vietnamese questions over a small business's raw files (CSV / Excel / SQLite).
+This agent answers Vietnamese questions about a small business's raw files (CSV, Excel, SQLite). It writes
+small Python programs against standardized tables and runs them. Inference is fully offline: the submission
+image serves **Qwen3-14B** with vLLM on the test machine (2× RTX 5090).
 
-**Stage A, once per business.** An LLM writes a loader that converts the raw files into a fixed set of standard
-tables. The loader is run, checked and repaired in a loop, then cached.
+## Submission image
 
-**Stage B, per question.** The LLM writes a short program against those tables using a tested rules library
-(`src/domain`). The program runs in a sandbox, and its result is formatted into the submission line.
+| | |
+|---|---|
+| Image | `zaic2026_datamate_ntrung:final` (linux/amd64), built from `./Dockerfile` |
+| Entry point | `bash /code/predict.sh`, with no arguments. It reads `/data` and writes `/result/submission.jsonl` and `/result/logs/<id>.json` |
+| Network | not used. `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, and every model file is in `/code/models/` |
 
-The LLM can be reached in two ways:
-
-| Mode    | LLM                                                       | Runs in                  | Code              |
-|---------|-----------------------------------------------------------|--------------------------|-------------------|
-| `api`   | hosted model via API token: Gemini, or Claude if a key is set | Docker                   | `src/external_api/` |
-| `local` | GGUF model served by [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` | this machine, no network | `src/local/`        |
-
-## Quick start
-
-Requirements: Linux x64, `make`, `curl`, Python 3.11+, and either Docker for `api` mode or about 6–12 GB of free
-RAM for `local` mode (depending on model size).
+Scoring command, from the guide:
 
 ```bash
-make env          # creates .env from .env.example
-nano .env         # set MODE=api or MODE=local, DATA_DIR, and the settings of that mode
-make run          # runs the chosen mode (asks for a choice when MODE is not set)
+docker run --rm --gpus '"device=0,1"' --network none --shm-size=16g --entrypoint bash \
+  -v /path/to/public_test:/data:ro -v /path/to/output:/result \
+  zaic2026_datamate_ntrung:final /code/predict.sh
 ```
 
-The answers are written to `$OUT_DIR/submission.jsonl` (default `output/`). Per-question logs go to
-`$OUT_DIR/logs/<id>.json` and the run log to `$OUT_DIR/run.log`.
-
-### Mode `api`: hosted LLM in Docker
-
-1. In `.env`, set `MODE=api` and `api_token_gg_stu=<Gemini key>`. Alternatively, set `ANTHROPIC_API_KEY` to use
-   Claude.
-2. Run `make api`, or `make run`.
-
-`src/external_api/run.sh` builds the `datamate-api` image (`src/external_api/Dockerfile`) and runs it. It mounts
-`DATA_DIR` read-only at `/data`, `OUT_DIR` at `/result`, and `DM_CACHE` at `/cache`, so generated loaders and LLM
-responses are reused across runs. The keys are passed with `--env-file .env` and are never stored in the image.
-
-To run the image by hand:
+Build, test and export on the GPU machine, in this order:
 
 ```bash
-docker build -f src/external_api/Dockerfile -t datamate-api .
-docker run --rm --env-file .env -v $PWD/public_test:/data:ro -v $PWD/output:/result datamate-api
+make setup
+bash training_code/data_generation/run_train_bank.sh   # 1. few-shot bank from train only (Gemini key in .env)
+bash scripts/download_model.sh                          # 2. Qwen3-14B at a fixed revision (SHA-256 checked)
+make submission                                         # 3. manifest + docker build + offline checks
+make submission-test                                    # 4. scoring command on public_test; PA vs runs/claude_v3
+RUNS=2 bash scripts/test_submission.sh                  #    optional: two runs, reproducibility check
+make submission-export                                  # 5. docker save | pigz -> .tar.gz, .tar size, .md5
 ```
 
-### Mode `local`: llama.cpp + GGUF weights
-
-1. In `.env`, set `MODE=local`. Choose the model with `MODEL_URL`, or place a `.gguf` file at `MODEL_FILE`. The
-   default is Qwen2.5-Coder-7B-Instruct Q4_K_M (4.7 GB). The competition limit is under 15B parameters.
-2. Choose the llama.cpp build: `LLAMA_CPP_BACKEND=cpu` (default), `cuda-12.8`, `cuda-13.4` or `vulkan`. On a GPU,
-   set `LLAMA_GPU_LAYERS=99`.
-3. Run `make local`, or `make run`. This runs three steps:
-   - `make setup` creates `.venv` and installs `requirements.txt`.
-   - `make local-setup` (`src/local/setup.sh`) downloads the prebuilt llama.cpp release `LLAMA_CPP_VERSION` into
-     `src/local/llama.cpp/` and the model into `MODEL_FILE`. Both downloads are skipped when already present.
-   - `make local-run` (`src/local/run.sh`) starts `llama-server` on `LLAMA_HOST:LLAMA_PORT` and waits until the
-     model is loaded. It then runs the pipeline with `DM_PROVIDER=local`, which uses the OpenAI-compatible endpoint
-     through `src/adapters/llm/llamacpp.py`, and stops the server at the end. The server log is
-     `$OUT_DIR/llama-server.log`.
-
-Context size matters. The loader-writing prompts are long: 15–30k tokens, and up to about 70k for a loader review.
-Keep `LLAMA_CTX` at 32768 or more. A request that does not fit fails, and the error appears in `run.log`.
-`LLAMA_PARALLEL` sets how many requests run at once; each one gets `LLAMA_CTX` tokens.
-
-## Cleaning up
+To measure a code or setting change on the GPU machine without rebuilding, use the train-sample harness. It
+mounts the local `src/` and `predict.sh` over the built image, then reports PA, the stage where each point was
+lost, how each loader was obtained and the timing:
 
 ```bash
-make clean        # llama.cpp package, Python caches, pickled tables (keeps loaders + LLM responses)
-make clean-all    # also model weights, the whole cache dir, .venv and the Docker image
+bash scripts/eval_gpu.sh base                        # 30 train businesses x 12 questions (fixed seed)
+# ...edit src/ or predict.sh...
+bash scripts/eval_gpu.sh try1
+.venv/bin/python scripts/eval_report.py eval_runs/base eval_runs/try1   # which questions got fixed / broken
 ```
 
-To clean automatically after every successful `make run`, `make api` or `make local`, set `CLEAN_AFTER_RUN=1`.
-Outputs (`OUT_DIR`) and `runs/` are never deleted.
+`runs/claude_v3/submission.jsonl` holds our best public-test answers. It is the local reference for scoring
+(`make score OUT=<dir>`), and like the rest of `runs/` it is never copied into the image.
 
-## Settings (.env)
+### Upload and the MD5 check (guide section 11)
 
-| Variable | Mode | Meaning |
+`make submission-export` writes three things to the repository root:
+
+| Output | What it is |
+|---|---|
+| `zaic2026_datamate_ntrung.tar.gz` | the image (`docker save`, compressed with pigz); this is the file you upload |
+| `zaic2026_datamate_ntrung.tar.gz.md5` | one line: `<md5>  zaic2026_datamate_ntrung.tar.gz`, the checksum of the archive |
+| uncompressed `.tar` size in bytes | printed on screen; copy it down, the organizers ask for it |
+
+The organizers check their downloaded copy against the `.md5` file. **Do not rename or recompress the archive
+after the `.md5` file is made**: the file name is written inside it, and any change gives a different checksum.
+
+1. **Check the archive locally**, right after export:
+
+   ```bash
+   md5sum -c zaic2026_datamate_ntrung.tar.gz.md5     # must print: zaic2026_datamate_ntrung.tar.gz: OK
+   cat zaic2026_datamate_ntrung.tar.gz.md5           # the line to send to the organizers
+   ```
+
+2. **Upload both files to Google Drive.** The archive is about 35–40 GB, which needs a Google One plan with
+   100 GB or more. Browser uploads of files this large often fail, so use `rclone`, which retries and resumes:
+
+   ```bash
+   sudo apt install rclone
+   rclone config                       # n (new remote) -> name: gdrive -> storage: drive -> log in with your Google account
+   rclone mkdir gdrive:zaic2026
+   rclone copy -P zaic2026_datamate_ntrung.tar.gz     gdrive:zaic2026/
+   rclone copy -P zaic2026_datamate_ntrung.tar.gz.md5 gdrive:zaic2026/
+   rclone check . gdrive:zaic2026 --include "zaic2026_datamate_ntrung.tar.gz*" --download=false   # sizes + MD5 match Drive's
+   ```
+
+   If the upload is interrupted, run the same `rclone copy` again.
+
+   Then share the files: in drive.google.com, right-click each file (or the `zaic2026` folder), choose **Share**,
+   set General access to **Anyone with the link: Viewer**, and click **Copy link**. Keep the archive's name exactly
+   as it is.
+
+3. **Verify the link from another machine** (or a fresh folder) before sending it. Download both files exactly as
+   the organizers will, keep the original file names, then check. You can download in the browser (for a file
+   this large, Drive shows a "can't scan for viruses" page; click **Download anyway**) or with `gdown`:
+
+   ```bash
+   pip install -U gdown
+   gdown --fuzzy "<share link of the .tar.gz>"       # keeps the original file name
+   gdown --fuzzy "<share link of the .md5>"
+   md5sum -c zaic2026_datamate_ntrung.tar.gz.md5     # OK = the link works and the file is intact
+   ```
+
+   `FAILED` means the copy is damaged or incomplete: upload again (do not regenerate the `.md5` unless you also
+   re-exported the image). On macOS, use `md5 -r zaic2026_datamate_ntrung.tar.gz` and compare by eye. If `gdown`
+   reports "too many users have viewed or downloaded this file", Drive's daily download quota for the file was hit;
+   wait a few hours or download it in the browser while signed in.
+
+4. **Send the organizers:**
+   - the Google Drive link of the `.tar.gz`;
+   - the `.md5` line (or the `.md5` file's link);
+   - the uncompressed `.tar` size in bytes.
+
+   Optionally confirm the image loads on a Docker machine with `docker load < zaic2026_datamate_ntrung.tar.gz`,
+   which prints `Loaded image: zaic2026_datamate_ntrung:final`.
+
+After the solution deadline, do not upload a new archive or replace the files on Drive: the image must stay frozen.
+
+### Folder layout in the image
+
+```
+/code/
+  predict.sh            entry point (fixed settings, see below)
+  README.md             this file
+  requirements.txt      pipeline dependencies, installed in /opt/app (a venv separate from vLLM's Python)
+  src/                  inference code (hexagonal: domain / ports / application / adapters / entrypoints)
+  models/Qwen3-14B/     model weights, tokenizer and configs (Qwen/Qwen3-14B @ 40c0698)
+  training_code/        no training was done: few-shot bank generation, its data, logs and data_manifest.json
+```
+
+## Approach
+
+1. **Serving.** `predict.sh` starts vLLM 0.10.1.1 with Qwen3-14B in BF16, tensor parallel over the two GPUs,
+   with the `qwen3` reasoning parser. Context is extended to 98,304 tokens with YaRN ×4, the documented Qwen3
+   long-context setting. It then answers the businesses with 4 pipeline processes in parallel, largest
+   business first.
+2. **Reading the data (stage A, once per business).** The business files come from a few recurring export
+   templates. Matching to a loader library goes first:
+   - Each **train** business's loader is kept in `src/loader_library/`, indexed by a signature of its file names
+     and column headers.
+   - For a new business, the 3 most similar library loaders are run on its raw files, first as they are and then
+     through a deterministic **column alignment** (`src/application/column_align.py`). Same-template businesses
+     differ by synonym column names in shuffled order, optional columns, header position, file names, status
+     wording and subtotal rows. The alignment renames this business's columns to the names the loader expects,
+     matching them by generic point-of-sale vocabulary and by data profile. It also maps status words by meaning,
+     drops summary rows the template did not have, and leaves missing optional columns empty.
+   - The first one that passes every deterministic check is used, with no LLM call. The checks are:
+     - it runs and the schema is valid;
+     - every data file is read;
+     - the data reaches the README's last date;
+     - dates and amounts parse;
+     - the canonical statuses agree, in both directions, with the raw status words (cancelled, returned,
+       in delivery).
+   - A near miss (it runs but fails a check) becomes the starting draft that the LLM repairs.
+
+   Only when nothing similar exists does the LLM write a loader from scratch, as follows. The raw files are
+   profiled: every sheet, file and table, with column statistics and samples. The LLM writes a *loader*, a Python function that converts the raw files
+   into a fixed schema of standard tables (orders, lines, products, customers, payments, debts, installments,
+   warranty, ...). The loader runs in-process and is checked by deterministic audits (schema, totals,
+   duplicates, dates). It is then reviewed and repaired by the LLM in a loop. A deterministic clean-up step
+   (`src/domain/schema.py::finalize_tables`) runs on every loader's output.
+3. **Answering (stage B, batches of 8 questions).** One LLM call writes a short program per question. Programs
+   run against the business's tables and a tested rules library (`src/domain`, listed in `src/domain/rules.py`).
+   The library covers periods and as-of dates, the lunar calendar, revenue, debt ageing, rankings and the
+   answer formats of the rulebook. Each program runs in a forked sandbox with a timeout, on a view of the data
+   restricted to the question's as-of date.
+4. **Choosing the answer.** Results are coerced to the rulebook answer types. Deterministic sanity checks flag
+   errors, empty or implausible values, type mismatches and undefined judgement terms. A reviewer call sees the
+   questions, programs, results and flags, and rewrites programs only where needed. The rewritten version is
+   kept only if it is better. A question whose data cannot support it gets `unanswerable` with a reason.
+   Questions without a usable result are abstained.
+5. **Writing.** Each answer is appended to `/result/submission.jsonl` as soon as it is computed. The log
+   `/result/logs/<id>.json` is one JSON object on one line with these fields:
+   - `id`, `answer`.
+   - `elapsed_ms`: measured from when the question's batch starts.
+   - `thinking`: Qwen3's reasoning as generated, as a list in call order, or `null`.
+   - `code`: the program that was executed for the final answer.
+   - `output`: that program's return value, or its error.
+   - Extra fields: `history` (every program tried) and `stdout`.
+
+   At the end, `submission.jsonl` is rewritten with one line per question, in order. Questions that have no
+   answer get `abstain`.
+
+**Fixed settings** (`predict.sh`): model `qwen3-14b`, thinking on, temperature 0.6, top_p 0.95, top_k 20,
+min_p 0. These are Qwen3's recommended thinking-mode values; greedy decoding is discouraged because it causes
+repetition. The seed is 42 for every request plus vLLM `--seed 42`. Batch size is 8, with 1 reviewer round,
+16,384 max new tokens per call and 4 parallel workers. New businesses stop being started 5 h 40 min after
+the start (soft deadline).
+
+No logic is keyed on question or business IDs, and no answers are hard-coded.
+
+## Models
+
+| Name | Source | Revision | Released | License | Parameters |
+|---|---|---|---|---|---|
+| Qwen3-14B | https://huggingface.co/Qwen/Qwen3-14B | `40c069824f4251a91eefaf281ebe4c544efd3e18` | 2025-04-29 | Apache-2.0 | 14.8B |
+
+This is the only model used at inference, so the total is 14.8B parameters, within the 15B limit. It is used
+unmodified: there is no fine-tuning and no adapter. The YaRN rope scaling is passed at serve time
+(`--hf-overrides`). The weight files are listed with their SHA-256 in `training_code/data_manifest.json`.
+
+## Data
+
+- **No training or fine-tuning was performed.**
+- **Few-shot example bank** (`src/example_bank.jsonl`): (question → program) pairs shown to the model as
+  examples.
+  - It is built only from the provided **train** split (`train/`, 30 businesses, 3,000 questions with
+    `answers.jsonl`).
+  - The API pipeline (Gemini, `DM_PROVIDER=api`) answered a fixed sample of 24 questions per train business,
+    starting from an empty bank.
+  - Only programs whose answer matches `train/answers.jsonl` were kept.
+  - Commands, run logs, every prompt and response, and counts are in `training_code/`.
+- The public and private test data were never used to build any artifact in this image. No test answers were
+  collected.
+
+## Development: running outside the submission image
+
+`make` shows every target. Settings live in `.env` (see `.env.example`).
+
+| Mode | LLM | Code |
 |---|---|---|
-| `MODE` | both | `api` or `local` |
-| `DATA_DIR`, `OUT_DIR` | both | test split folder (with `questions.jsonl`), output folder |
-| `DM_CACHE` | both | cache of generated loaders, LLM responses and parsed tables (default `.cache`) |
-| `DM_VOTERS` | both | programs per question, combined by majority vote (default 1) |
-| `CLEAN_AFTER_RUN` | both | `1` = run `scripts/clean.sh` after a successful run |
-| `api_token_gg_stu` | api | Gemini API key |
-| `DM_MODELS` | api | Gemini models in order of preference, comma separated |
-| `ANTHROPIC_API_KEY`, `DM_ANTHROPIC_MODELS` | api | use Claude instead of Gemini |
-| `DOCKER_IMAGE` | api | image name (default `datamate-api`) |
-| `LLAMA_CPP_VERSION`, `LLAMA_CPP_BACKEND`, `LLAMA_CPP_URL` | local | llama.cpp release tag, build flavour, or a direct archive URL |
-| `MODEL_URL`, `MODEL_FILE`, `HF_TOKEN` | local | GGUF download link, where to keep it, token for gated repos |
-| `LLAMA_HOST`, `LLAMA_PORT` | local | where `llama-server` listens |
-| `LLAMA_CTX`, `LLAMA_PARALLEL`, `LLAMA_GPU_LAYERS`, `LLAMA_THREADS`, `LLAMA_EXTRA_ARGS` | local | server tuning |
-| `LOCAL_MAX_TOKENS` | local | max tokens generated per call (default 4096) |
-
-## Layout: hexagonal (ports and adapters)
-
-```
-src/
-  domain/        pure rules, no I/O: parsing, periods, the Biz entity, metrics, schema, scoring, answer format
-    rules.py     names available to generated answer code
-  ports/         Protocol interfaces: LLMPort, RawDataPort, LoaderRepository, LoaderRunner, CodeSandbox,
-                 SplitRepository, ResultSink, ExampleRepository
-  application/   use cases: profiling, loader_generation, canonicalization, question_answering, examples,
-                 pipeline (RunSplit); prompts/ holds the prompt texts
-  adapters/      llm/ (Gemini, Claude, llama.cpp server + on-disk cache), storage/ (raw files, loaders, split dir,
-                 example bank), sandbox/ (in-process loader runner, forked answer sandbox), output/ (JSONL sink + logs)
-  entrypoints/   cli.py, container.py (wires adapters into use cases; DM_PROVIDER picks the LLM adapter)
-  config.py      settings from env / .env
-  external_api/  deployment for mode api: Dockerfile, predict.sh (container entry), run.sh (build + run)
-  local/         deployment for mode local: setup.sh (llama.cpp + model download), run.sh (serve + run)
-scripts/clean.sh  clean-up after a run
-Makefile          entry point: make run | api | local | clean
-```
-
-Dependencies point inwards only: `domain` imports nothing from the other layers, and `application` imports only
-`domain` and `ports`. `external_api/` and `local/` contain only launch scripts, not Python code.
-
-## Development commands
+| `make api` | hosted model (Gemini, or Claude if `ANTHROPIC_API_KEY` is set) in Docker | `src/external_api/` |
+| `make local` | a GGUF model served by llama.cpp on this machine | `src/local/` |
+| `make submission` | builds the offline vLLM image above | `Dockerfile`, `predict.sh` |
 
 ```bash
 python -m src run --split train --out runs/x --biz biz_111 --limit 16   # scored automatically when answers.jsonl exists
-python -m src run --split public_test --out runs/pub --finalize
-python -m src gen-loader train/data/biz_111 [--force]
-python -m src build-bank runs/x                                          # keeps verified-correct code as few-shot examples
 python -m src score train/answers.jsonl runs/x/submission.jsonl
-python -m src profile train/data/biz_111
-python -m src devcheck biz_111                                           # checks loaders and rules without calling the LLM
+python -m src finalize --split public_test --out runs/x                  # one line per question
 make test
+make clean / make clean-all
+```
+
+`predict.sh` can be tested without GPUs against any OpenAI-compatible server. These variables are for testing
+only and are unset in the scoring run:
+
+```bash
+PREDICT_CODE=$PWD PREDICT_DATA=public_test PREDICT_OUT=out PREDICT_APP_PY=.venv/bin/python \
+PREDICT_LLM_URL=http://127.0.0.1:8080/v1 bash predict.sh
 ```

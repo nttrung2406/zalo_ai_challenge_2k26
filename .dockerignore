@@ -1,12 +1,20 @@
+# build context for the submission image (Dockerfile) and the API image (src/external_api/Dockerfile)
+.git/
 .venv/
 .cache/
+.cache_bank/
+.pytest_cache/
+**/__pycache__/
+.env
 runs/
 output/
-train/
 public_test/
-.env
-.git/
+archive_not_shipped/
+img/
+*.pdf
 src/local/llama.cpp/
 src/local/models/
-**/__pycache__/
 src/local/.server.pid
+models/**/*.part
+eval_runs/
+output_submit*/

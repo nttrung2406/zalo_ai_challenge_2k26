@@ -8,8 +8,8 @@ python -m src bank-from-codes --split public_test --answers runs/claude/submissi
 python -m src score train/answers.jsonl runs/x/submission.jsonl [--questions q.jsonl]
 python -m src merge --split public_test --out runs/pub runs/pub/parts/*   # merge per-business runs
 python -m src replay --split public_test --out runs/pub_v2 runs/pub/parts/*   # re-run logged code, no LLM
-python -m src context --split public_test --biz dev_001          # what the answering LLM sees
-python -m src exec-codes --split public_test --out runs/x/dev_001 codes.json   # run {qid: code} answers
+python -m src context --split public_test --biz <biz>            # what the answering LLM sees
+python -m src exec-codes --split public_test --out runs/x/<biz>   codes.json   # run {qid: code} answers
 python -m src profile train/data/biz_111
 python -m src devcheck biz_111 [...]                              # LLM-free check of loaders + rules (train)
 """
@@ -38,6 +38,40 @@ def cmd_run(a):
         ids = [q["id"] for q in DirectorySplit(_split_path(a.split)).questions()]
         sink.finalize(ids)
         sink.log(f"wrote {len(ids)} answers to {sink.sub_path}")
+
+
+def cmd_finalize(a):
+    """Rewrite <out>/submission.jsonl in question order, one line per question (missing -> abstain). Used after several
+    `run --biz ...` worker processes appended to the same output directory."""
+    from ..adapters.output.jsonl_sink import JsonlResultSink
+    from ..adapters.storage.split_dir import DirectorySplit
+    sink = JsonlResultSink(a.out, echo=False)
+    ids = [q["id"] for q in DirectorySplit(_split_path(a.split)).questions()]
+    have = {r["id"] for r in sink.records()}
+    sink.finalize(ids)
+    sink.log(f"finalize: {len(ids)} questions, {len(have & set(ids))} answered, rest abstain -> {sink.sub_path}")
+
+
+def cmd_build_library(a):
+    """Copy the loaders of a split WITH reference answers (train) into the reusable loader library."""
+    from ..adapters.storage.split_dir import DirectorySplit
+    from ..application.loader_generation import strip_finalizer
+    from ..application.column_align import raw_profiles
+    from ..application.loader_library import raw_signature
+    from .container import Container
+    split = DirectorySplit(_split_path(a.split))
+    if not split.answers():
+        raise SystemExit("build-library only takes a split with answers.jsonl (train): test data must not be reused")
+    c = Container()
+    lib, repo = c.loader_library(), c.loader_repo()
+    for biz in sorted({q["business_id"] for q in split.questions()}):
+        code = repo.get_code(biz)
+        if not code:
+            print(f"{biz}: no loader, skipped")
+            continue
+        raw = c.raw_source().load_raw(split.business_dir(biz))
+        lib.add(biz, strip_finalizer(code), {**raw_signature(raw), "tables": raw_profiles(raw)})
+        print(f"{biz}: added")
 
 
 def cmd_gen_loader(a):
@@ -221,6 +255,13 @@ def main(argv=None):
     r.add_argument("--no-review", action="store_true", help="skip the reviewer call (old behaviour)")
     r.add_argument("--finalize", action="store_true", help="rewrite submission with one line per question")
     r.set_defaults(fn=cmd_run)
+    bl = sub.add_parser("build-library")
+    bl.add_argument("--split", required=True)
+    bl.set_defaults(fn=cmd_build_library)
+    fz = sub.add_parser("finalize")
+    fz.add_argument("--split", required=True)
+    fz.add_argument("--out", required=True)
+    fz.set_defaults(fn=cmd_finalize)
     g = sub.add_parser("gen-loader")
     g.add_argument("biz_dirs", nargs="+")
     g.add_argument("--force", action="store_true")

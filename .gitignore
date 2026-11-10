@@ -8,7 +8,6 @@ runs/
 train/
 public_test/
 img/
-public_test/
 Data.md
 Description.md
 Evaluation.md
@@ -16,3 +15,11 @@ output/
 src/local/llama.cpp/
 src/local/models/
 src/local/.server.pid
+.cache_bank/
+models/
+archive_not_shipped/
+eval_runs/
+*.tar.gz
+*.tar
+logs/
+.pytest_cache/
