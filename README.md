@@ -67,18 +67,30 @@ after the `.md5` file is made**: the file name is written inside it, and any cha
    ```
 
 2. **Upload both files to Google Drive.** The archive is about 35–40 GB, which needs a Google One plan with
-   100 GB or more. Browser uploads of files this large often fail, so use `rclone`, which retries and resumes:
+   100 GB or more. Third-party tools such as `rclone` may be blocked by Google or by a Workspace admin ("Access
+   blocked" at login), so use Google's own client, **Google Drive for desktop** (Windows/macOS), which uploads in
+   the background, retries and resumes after a restart or a network drop:
 
-   ```bash
-   sudo apt install rclone
-   rclone config                       # n (new remote) -> name: gdrive -> storage: drive -> log in with your Google account
-   rclone mkdir gdrive:zaic2026
-   rclone copy -P zaic2026_datamate_ntrung.tar.gz     gdrive:zaic2026/
-   rclone copy -P zaic2026_datamate_ntrung.tar.gz.md5 gdrive:zaic2026/
-   rclone check . gdrive:zaic2026 --include "zaic2026_datamate_ntrung.tar.gz*" --download=false   # sizes + MD5 match Drive's
-   ```
+   1. Install it from <https://www.google.com/drive/download/> and sign in. Drive appears as a drive letter,
+      usually `G:\My Drive`.
+   2. It copies the file into its local cache before uploading, so the cache disk (by default `C:`) needs about
+      40 GB free. To use another disk: Drive for desktop → Settings (gear) → Preferences → Local cached files
+      directory.
+   3. Copy the two files into `G:\My Drive\zaic2026\`. From WSL, the files are visible in Windows Explorer at
+      `\\wsl.localhost\<distro>\home\<user>\zl_challenge\` (run `wslpath -w .` in the repo to print the exact
+      path); drag them across. Or copy from a WSL shell after mounting the Drive letter:
 
-   If the upload is interrupted, run the same `rclone copy` again.
+      ```bash
+      sudo mkdir -p /mnt/g && sudo mount -t drvfs G: /mnt/g
+      mkdir -p "/mnt/g/My Drive/zaic2026"
+      cp zaic2026_datamate_ntrung.tar.gz zaic2026_datamate_ntrung.tar.gz.md5 "/mnt/g/My Drive/zaic2026/"
+      ```
+
+   4. Wait until the Drive for desktop tray icon shows the upload as finished. Keep the PC awake and do not delete
+      the local files until then; a 35–40 GB upload takes hours on most connections.
+
+   Without Drive for desktop, the browser upload at drive.google.com also works (Chrome, **New → File upload**).
+   It resumes after short network drops but not after the tab or the PC is closed, so keep both open until it ends.
 
    Then share the files: in drive.google.com, right-click each file (or the `zaic2026` folder), choose **Share**,
    set General access to **Anyone with the link: Viewer**, and click **Copy link**. Keep the archive's name exactly
