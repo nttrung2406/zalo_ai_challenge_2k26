@@ -20,6 +20,6 @@ models/
 archive_not_shipped/
 eval_runs/
 *.tar.gz
-*.tar
+*.tar.gz.md5
 logs/
 .pytest_cache/
