@@ -63,8 +63,12 @@ class Container:
         return FileLoaderLibrary(self.s.loader_library)
 
     def canonicalization(self, log=None):
+        from ..application.freeform import BusinessClassifier, FreeformLoaderService
+        log = log or self.log
+        classifier = BusinessClassifier(self.llm, self.raw_source(), self.s.cache_dir, log=log)
+        free = FreeformLoaderService(self.llm, self.raw_source(), self.s.loaders_dir, log=log)
         return CanonicalizationService(self.loader_generator(log), self.raw_source(), self.loader_repo(),
-                                       InProcessLoaderRunner())
+                                       InProcessLoaderRunner(), classifier=classifier, free_loader=free, log=log)
 
     def example_repo(self, path=None):
         return JsonlExampleRepository(path or self.s.example_bank)

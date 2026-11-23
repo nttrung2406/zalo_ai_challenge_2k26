@@ -11,7 +11,25 @@ from .parsing import is_walkin, norm_key, split_phone
 from .synonyms import canon_name, match_score
 from .periods import Period, _d
 
-VALID = ("hoàn thành", "đang giao")
+# Statuses of the orders the rulebook counts (§1). A list mutated in place by set_counted_statuses(), so modules that
+# imported VALID see the rulebook in use: the public rulebook drops returned orders, the private one counts them.
+VALID = ["hoàn thành", "đang giao"]
+_RETURNS_DROPPED = re.compile(r"không\W*huỷ\W*(và|,)\W*không\W*trả\s+hàng", re.I)
+_RETURNS_COUNTED = re.compile(r"đơn\s+tính\s+là\s+đơn\s+không\s+huỷ\W+(gồm|kể cả|tính cả)\s+(cả\s+)?đơn\s+trả\s+hàng", re.I)
+
+
+def returns_counted(rulebook):
+    """True when the rulebook counts returned orders as orders (§1 'Đơn tính là đơn không huỷ, gồm đơn trả hàng');
+    False for the public/train rulebook ('đơn không huỷ và không trả hàng') and when unsure."""
+    if not rulebook or _RETURNS_DROPPED.search(rulebook):
+        return False
+    return bool(_RETURNS_COUNTED.search(rulebook))
+
+
+def set_counted_statuses(rulebook):
+    """Install the counted-order statuses of this rulebook; returns them."""
+    VALID[:] = ["hoàn thành", "đang giao"] + (["trả hàng"] if returns_counted(rulebook) else [])
+    return list(VALID)
 # table -> the date a row happens on (rows after the as-of date are hidden from answer programs)
 _EVENT_DATES = {"orders": "order_date", "lines": "order_date", "payments": "pay_time", "purchases": "receipt_date",
                 "returns": "return_time", "stock_moves": "time", "expenses": "date", "cash_shifts": "date",

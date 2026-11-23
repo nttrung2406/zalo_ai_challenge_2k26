@@ -7,7 +7,7 @@ MODE ?= $(shell sed -n 's/^MODE=//p' .env 2>/dev/null | tail -1 | tr -d '"'"'"' 
 CLEAN_AFTER_RUN ?= $(shell sed -n 's/^CLEAN_AFTER_RUN=//p' .env 2>/dev/null | tail -1 | tr -d '"'"'"' \r')
 PYTHON ?= python3
 
-.PHONY: help env setup run api local local-setup local-run test clean clean-all submission submission-export submission-test score
+.PHONY: help env setup run api local local-setup local-run test clean clean-all submission submission-export submission-test score score-private
 
 help:
 	@echo "DataMate agent"
@@ -87,3 +87,6 @@ submission-test:
 OUT ?= output
 score:
 	.venv/bin/python -m src score runs/claude_v3/submission.jsonl $(OUT)/submission.jsonl
+
+score-private:  ## make score-private OUT=output_dir  (against runs/private_claude_v1, Claude's private-test answers)
+	.venv/bin/python -m src score runs/private_claude_v1/submission.jsonl $(OUT)/submission.jsonl

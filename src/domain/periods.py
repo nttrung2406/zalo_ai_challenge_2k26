@@ -1,4 +1,6 @@
 """Inclusive day-range periods and the rulebook's time expressions (§2)."""
+import re
+
 import pandas as pd
 
 from .errors import Unanswerable
@@ -177,3 +179,52 @@ def weekday_count(p, wd):
     """Number of days with weekday wd (0=Mon..6=Sun) in period."""
     r = pd.date_range(p.start, p.end)
     return int((r.weekday == wd).sum())
+
+
+_LUNAR_MONTH_WORD = {"giêng": 1, "gieng": 1, "chạp": 12, "chap": 12}
+_LUNAR_DAY_MONTH = re.compile(r"(?:(rằm|ram)|(?:mùng|mồng|mung|mong)?\s*(\d{1,2}))\s*(?:/|-|\s+tháng\s+|\s+thang\s+)"
+                              r"(\d{1,2}|giêng|gieng|chạp|chap)(?:\s*(?:/|năm)\s*(\d{4}))?")
+_LUNAR_MARK = re.compile(r"âm|ÂL|\bal\b|\bam\b|âl|rằm|ram\b|mùng|mồng|giêng|chạp", re.I)
+
+
+def parse_lunar(text, ref=None, year=None):
+    """Lunar date written in a note -> solar Timestamp (rulebook §7, calendar.csv), NaT when none is found.
+
+    Handles 'rằm tháng Giêng', 'rằm tháng 9', 'mùng 5/4 âm', '17/8 ÂL', '6/7 âm', 'mùng 2 tháng Chạp', '15/1/2026 âm'.
+    The lunar year: `year` if given, else the first solar date on or after `ref` (e.g. the order date), else the
+    nearest to today's calendar range."""
+    if text is None or (isinstance(text, float) and text != text):
+        return pd.NaT
+    s = str(text).strip().lower()
+    if not _LUNAR_MARK.search(s):
+        return pd.NaT
+    m = _LUNAR_DAY_MONTH.search(s)
+    if not m:
+        return pd.NaT
+    day = 15 if m.group(1) else int(m.group(2))
+    mo = m.group(3)
+    month = _LUNAR_MONTH_WORD.get(mo) or int(mo)
+    years = [int(m.group(4))] if m.group(4) else ([year] if year else None)
+    if years is None:
+        base = calendar()
+        ref_ts = pd.Timestamp(ref) if ref is not None else None
+        if ref_ts is not None:
+            row = base[base.date == ref_ts.normalize()]
+            ly = int(row.lunar_year.iloc[0]) if len(row) else ref_ts.year
+        else:
+            ly = int(base.lunar_year.median())
+        years = [ly - 1, ly, ly + 1]
+    out = []
+    for y in years:
+        for leap in (False, True):
+            try:
+                out.append(pd.Timestamp(lunar_to_solar(y, month, day, leap)))
+            except Exception:  # noqa: BLE001
+                pass
+    if not out:
+        return pd.NaT
+    out.sort()
+    if ref is not None and not m.group(4) and not year:
+        later = [d for d in out if d >= pd.Timestamp(ref).normalize()]
+        return later[0] if later else out[-1]
+    return out[0]

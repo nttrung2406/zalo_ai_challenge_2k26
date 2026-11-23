@@ -165,6 +165,21 @@ After the solution deadline, do not upload a new archive or replace the files on
    warranty, ...). The loader runs in-process and is checked by deterministic audits (schema, totals,
    duplicates, dates). It is then reviewed and repaired by the LLM in a loop. A deterministic clean-up step
    (`src/domain/schema.py::finalize_tables`) runs on every loader's output.
+   **Businesses that are not shops (free-form mode).** The private round adds records that have no orders or
+   item lines: a household spending ledger, school grade books, timesheets and payroll, a boarding house, a pawn
+   book, wedding-dress rental slips. One cached LLM call per business (`src/application/freeform.py`) classifies
+   it as `sales` or `other`. An `other` business, or a sales shop whose canonical loader fails, gets a
+   **free-form loader** instead: the LLM writes `load(raw)` returning whatever tidy tables fit the data (one row per
+   real record, every column kept, parsed dates and money, directory ids) plus NOTES. It is run, checked for
+   errors, empty tables and unparsed date or money columns, and repaired for up to 3 rounds. Answer programs then
+   work on these tables (`src/domain/free_business.py`) with the period, lunar and parsing helpers.
+
+   **Rulebook-dependent rules.** Which orders count is read from the rulebook in use
+   (`src/domain/business.py::set_counted_statuses`): the public rulebook drops returned orders, the private one
+   counts them. The parsers read the private files' formats too: money as `3 củ 5 xị`, `6 lít 5`, `50 cá`,
+   `1m077`; dates as `T1/25`, `Thứ ba, 01/07/2025`; and lunar notes (`rằm tháng Giêng`, `17/8 ÂL`) via
+   `parse_lunar` and `calendar.csv`.
+
 3. **Answering (stage B, batches of 8 questions).** One LLM call writes a short program per question. Programs
    run against the business's tables and a tested rules library (`src/domain`, listed in `src/domain/rules.py`).
    The library covers periods and as-of dates, the lunar calendar, revenue, debt ageing, rankings and the
@@ -173,7 +188,10 @@ After the solution deadline, do not upload a new archive or replace the files on
 4. **Choosing the answer.** Results are coerced to the rulebook answer types. Deterministic sanity checks flag
    errors, empty or implausible values, type mismatches and undefined judgement terms. A reviewer call sees the
    questions, programs, results and flags, and rewrites programs only where needed. The rewritten version is
-   kept only if it is better. A question whose data cannot support it gets `unanswerable` with a reason.
+   kept only if it is better. A question whose data cannot support it gets `unanswerable` with a reason. So does a
+   question whose premise the data contradicts (the person, class or room does not exist, the event happened on
+   another date or with another status, or a name fits two people): programs check the premise first and give a
+   reason starting with `PREMISE:`, which the checks treat differently from a failed name lookup.
    Questions without a usable result are abstained.
 5. **Writing.** Each answer is appended to `/result/submission.jsonl` as soon as it is computed. The log
    `/result/logs/<id>.json` is one JSON object on one line with these fields:

@@ -56,6 +56,37 @@ _UNIT_MULT = {"k": 1e3, "nghìn": 1e3, "nghin": 1e3, "ngàn": 1e3, "ngan": 1e3, 
               "m": 1e6, "tỷ": 1e9, "tỉ": 1e9, "ty": 1e9, "ti": 1e9}
 
 
+# informal money units: củ = 1 triệu, lít / xị = 100 nghìn, cá / cành = 1 nghìn (rulebook §7); 🍠 = củ, 🐟 = cá
+_SLANG_MULT = {"củ": 1e6, "cu": 1e6, "tr": 1e6, "triệu": 1e6, "trieu": 1e6, "m": 1e6, "lít": 1e5, "lit": 1e5,
+               "xị": 1e5, "xi": 1e5, "cá": 1e3, "ca": 1e3, "cành": 1e3, "canh": 1e3, "k": 1e3, "nghìn": 1e3,
+               "ngàn": 1e3, "nghin": 1e3, "ngan": 1e3}
+_SLANG_WORD = re.compile(r"củ|lít|xị|cá|cành|🍠|🐟")
+_SLANG_PART = re.compile(r"(\d+(?:[.,]\d+)?)\s*(củ|cu|triệu|trieu|tr|m|lít|lit|xị|xi|cành|canh|cá|ca|nghìn|nghin|ngàn|ngan|k)"
+                         r"(?![a-zà-ỹđ])")
+
+
+def _slang_money(s):
+    """'3 củ 5 xị' -> 3_500_000; '3 củ rưỡi' -> 3_500_000; '6 lít 5' -> 650_000; '2 củ 250' -> 2_250_000;
+    '1m077' -> 1_077_000; '50 cá' -> 50_000. None when the text is not of this form."""
+    s = s.replace("🍠", " củ ").replace("🐟", " cá ").strip()
+    total, pos, last = 0.0, 0, None
+    for m in _SLANG_PART.finditer(s):
+        if s[pos:m.start()].strip():
+            return None
+        total += float(m.group(1).replace(",", ".")) * _SLANG_MULT[m.group(2)]
+        last, pos = _SLANG_MULT[m.group(2)], m.end()
+    if last is None:
+        return None
+    rest = s[pos:].strip()
+    if rest in ("rưỡi", "ruoi", "rưởi"):
+        total += last / 2
+    elif re.fullmatch(r"\d+", rest):
+        total += int(rest) * last / 10 ** len(rest)
+    elif rest:
+        return None
+    return total
+
+
 def parse_money(x):
     """Parse a VND amount written in any common way. Returns float or NaN.
 
@@ -72,6 +103,10 @@ def parse_money(x):
     s = s.replace(" ", " ")
     neg = s.startswith("-") or (s.startswith("(") and s.endswith(")"))
     s = s.strip("-+() ")
+    if _SLANG_WORD.search(s) or re.fullmatch(r"\d+m\d+", s):
+        v = _slang_money(s)
+        if v is not None:
+            return -v if neg else v
     # '19tr990', '1tr2', '2tr5' : <int><unit><digits>
     m = re.fullmatch(r"(\d+)\s*(tr|triệu|trieu|tỷ|tỉ|ty|k)\s*(\d+)", s)
     if m:
@@ -149,6 +184,10 @@ def parse_date(x, default_year=None, dayfirst=True):
             return pd.Timestamp(_EXCEL_EPOCH + dt.timedelta(days=float(x))).round("s")
         return pd.NaT
     s = unicodedata.normalize("NFC", str(x)).strip().lower()
+    s = _WEEKDAY_PREFIX.sub("", s)  # 'Thứ ba, 01/07/2025', 'T6 02/01', 'CN 05/01'
+    m = re.fullmatch(r"t(\d{1,2})/(\d{1,2})", s)  # 'T1/25' = ngày 25 tháng 1 (year from the sheet)
+    if m and default_year and int(m.group(1)) <= 12:
+        return _mk(int(default_year), int(m.group(1)), int(m.group(2)))
     if re.fullmatch(r"\d{5}(\.\d+)?", s):
         return parse_date(float(s))
     m = re.fullmatch(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ t](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?", s)
@@ -178,6 +217,9 @@ def parse_date(x, default_year=None, dayfirst=True):
         return pd.to_datetime(s, dayfirst=dayfirst)
     except (ValueError, TypeError, OverflowError):
         return pd.NaT
+
+
+_WEEKDAY_PREFIX = re.compile(r"^(thứ\s*(hai|ba|tư|năm|sáu|bảy|bẩy|[2-7])|chủ\s*nhật|cn|t[2-7])\s*[,\-–]?\s+(?=\d)")
 
 
 def _mk(y, mo, d, hh=None, mm=None, ss=None):

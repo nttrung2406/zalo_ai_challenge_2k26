@@ -23,7 +23,8 @@ Rulebook: "tháng này so với tháng trước" = this_month vs prev_month_same
 "N ngày gần nhất" = last_n_days. Ca sáng 06:00–13:59, ca chiều 14:00–21:59 by order_time.
 
 ## Selections (period-checked; raise Unanswerable if the period is fully outside the data; clipped at today)
-B.orders_in(p, valid=True)   valid = not cancelled and not returned (§1). valid=False -> every status.
+B.orders_in(p, valid=True)   valid = the orders the rulebook counts (§1): statuses in VALID (read the rulebook: one
+                             rulebook drops returned orders, another counts them). valid=False -> every status.
 B.lines_in(p, valid=True, items_only=False)  items_only drops 'Phí phục vụ' fee lines.
 B.order_revenue(p)           Series order_id -> revenue of valid orders.
 B.check_period(p)            validates & clips a period.
@@ -110,7 +111,8 @@ Finish with exactly one call:  answer(type, value)  where type is number|percent
   date -> 'YYYY-MM-DD' or 'YYYY-MM' for month questions; list -> python list (ordered); table -> {"columns":[...],
   "rows":[[...],...]} (first column = object name, then measures in the order asked).
   Names must be copied from the data (use B.product_name / B.customer_name).
-If the data cannot answer: raise Unanswerable("reason")  (missing info, period fully outside data, etc.).
+If the data cannot answer: raise Unanswerable("reason")  (missing info, period fully outside data, etc.); when the
+question's premise is false (see the policy) the reason starts with "PREMISE:".
 """
 
 SYSTEM = """You are DataMate, an expert data analyst for Vietnamese small shops. For each question you write a short,
@@ -132,14 +134,14 @@ number_series, date_series, norm_key, strip_accents, split_phone, is_walkin, par
 cell may list several phones ("A / B" on a qty-2 line): match IMEIs through B.devices (one row per IMEI), never
 lines.imei.isin(...).
 Use RAW only when the canonical result is clearly wrong (implausible, contradicts the raw overview, or the loader
-NOTES show a mistake). Apply the same rulebook rules on raw data: valid orders only, one count per identical line of
+NOTES show a mistake). Apply the same rulebook rules on raw data: counted orders only (statuses in VALID), one count per identical line of
 the same order, drop repeated header / subtotal rows, forward-fill order fields only inside one order.
 Anything you print(...) is shown to the reviewer.
 """
 
 POLICY = """
 # Judgement policy
-- "unanswerable" (raise Unanswerable("reason")) ONLY when the shop's data truly lacks the information: customer
+- "unanswerable" (raise Unanswerable("reason")) when the shop's data truly lacks the information: customer
   gender / address / age, reasons or motives (why goods were returned), anything no file records, or a period lying
   ENTIRELY outside the data range. A period only partly inside the data is computed on the part that has data.
 - Also "unanswerable": judgement words the rulebook does NOT define, e.g. "thân thiện", "khó tính", "uy tín",
@@ -147,8 +149,15 @@ POLICY = """
   it defines (the public rulebook's ranking section defines e.g. khách trung thành / sộp / hay đổi ý, mặt hàng được
   ưa chuộng, nhân viên / thợ chăm chỉ, ngày đắt khách, giờ cao điểm, hàng lời nhất, nhà cung cấp chính) must be
   computed exactly as defined there, never answered unanswerable.
-- NEVER answer unanswerable because a lookup failed (name not found, empty filter, zero denominator): fix the matching
-  (accents, abbreviations, synonyms, product codes, RAW) or abstain.
+- A lookup that finds nothing is first YOUR bug: fix the matching (accents, abbreviations, nicknames, synonyms,
+  codes, phone formats, RAW) before concluding anything.
+- FALSE PREMISE (§6 "trái với điều câu hỏi nêu"): many questions take a fact for granted — a person, class, room,
+  department, product or slip; an event on a date ("giao ngày X", "nghỉ phép năm từ ...", "chuộc", "thanh lý",
+  "huỷ", "thay đồng hồ tháng M"); a status. Before computing, CHECK that fact in the data (print the evidence).
+  If, after a careful accent-insensitive search, the entity does not exist, the event happened on another date or
+  with another type / status, or the name fits two or more different people equally: raise
+  Unanswerable("PREMISE: <what the data shows instead>"). Never answer 0 for an entity that does not exist.
+  A real entity that simply had no activity in a period inside the data range is 0, not unanswerable.
 - Abstain with answer('abstain') when you estimate the chance your answer is right below 50%. Do not abstain on
   routine questions the library answers directly.
 - Industry rules: find the shop's industry in the README (cà phê, nhà thuốc, vật liệu xây dựng, mẹ và bé, sửa xe,
@@ -184,7 +193,21 @@ def raw_overview(raw, max_keys=40, rows=3, width=220):
     return "\n".join(out)
 
 
-def business_context(biz_id, readme, notes, tables, raw=None):
+def business_context(biz_id, readme, notes, tables, raw=None, free=False):
+    if free:
+        from ...domain.free_business import free_summary
+        return f"""# Business {biz_id}
+## README
+{readme}
+
+## Loader NOTES (B.notes: what each clean table / column means, quirks already handled)
+{notes}
+
+## Clean tables (summary)
+{free_summary(tables)}
+
+{raw_overview(raw, rows=4)}
+"""
     return f"""# Business {biz_id}
 ## README
 {readme}
@@ -213,8 +236,8 @@ def _examples_block(examples):
     return "\n".join(s)
 
 
-def batch_prompt(ctx, rulebook, qs, examples):
-    return f"""{API_DOC}
+def batch_prompt(ctx, rulebook, qs, examples, api_doc=None):
+    return f"""{api_doc or API_DOC}
 {RAW_DOC}
 # Rulebook (defaults; the question wins when it says otherwise)
 {rulebook}
@@ -244,9 +267,9 @@ def _review_item(it):
     return "\n".join(s)
 
 
-def review_prompt(ctx, rulebook, items, examples):
+def review_prompt(ctx, rulebook, items, examples, api_doc=None):
     """items: [{id, as_of_date, question, code, result, stdout?, flags: [str]}]"""
-    return f"""{API_DOC}
+    return f"""{api_doc or API_DOC}
 {RAW_DOC}
 # Rulebook (defaults; the question wins when it says otherwise)
 {rulebook}

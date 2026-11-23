@@ -97,6 +97,9 @@ def sanity_flags(question, res, rulebook="", scale=None):
             return flags
         if not reason.strip():
             flags.append((2, "Unanswerable with empty reason: was it a crash/lookup failure rather than missing data?"))
+        elif reason.strip().upper().startswith("PREMISE"):
+            flags.append((1, f"false premise ({reason[:160]}): confirm with an accent-insensitive search (nicknames, "
+                             "abbreviations, phone formats, nearby dates) that the fact really is absent or different"))
         elif _has(_k(reason), LOOKUP_FAILURE):
             flags.append((3, f"Unanswerable came from a LOOKUP FAILURE ({reason[:120]}): a failed lookup is not "
                              "'data lacks the info'. Fix the name matching / filters, or read RAW, or abstain."))

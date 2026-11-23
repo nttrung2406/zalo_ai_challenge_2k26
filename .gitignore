@@ -23,3 +23,5 @@ eval_runs/
 *.tar.gz.md5
 logs/
 .pytest_cache/
+private_test/
+*.pdf

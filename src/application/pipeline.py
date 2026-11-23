@@ -4,6 +4,7 @@ import time
 from collections import defaultdict
 from types import MappingProxyType
 
+from ..domain.business import set_counted_statuses
 from ..domain.periods import set_calendar
 from ..domain.raw_tables import loader_namespace
 from ..domain.scoring import evaluate, score_one
@@ -29,6 +30,7 @@ class RunSplit:
     def __call__(self, biz_filter=None, limit=None):
         rulebook = self.split.rulebook()
         set_calendar(self.split.calendar())
+        self.sink.log(f"counted order statuses: {set_counted_statuses(rulebook)}")
         questions = self.split.questions()
         refs = self.split.answers()
         by_biz = defaultdict(list)

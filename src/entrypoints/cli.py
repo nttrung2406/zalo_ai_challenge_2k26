@@ -104,6 +104,8 @@ def cmd_bank_from_codes(a):
     from .container import Container
     split = DirectorySplit(_split_path(a.split))
     set_calendar(split.calendar())
+    from ..domain.business import set_counted_statuses
+    set_counted_statuses(split.rulebook())
     qs = {q["id"]: q for q in split.questions()}
     refs = {r["id"]: r for r in load_jsonl(a.answers)}
     codes = {}

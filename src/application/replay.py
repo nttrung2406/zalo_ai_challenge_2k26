@@ -6,6 +6,7 @@ the first one that now produces a result wins.
 import time
 from collections import defaultdict
 
+from ..domain.business import set_counted_statuses
 from ..domain.periods import set_calendar
 from ..domain.scoring import score_one
 from .pipeline import answer_env
@@ -22,6 +23,7 @@ class ReplayRun:
     def __call__(self, entries):
         set_calendar(self.split.calendar())
         rulebook = self.split.rulebook()
+        set_counted_statuses(rulebook)
         refs = self.split.answers()
         by_biz = defaultdict(list)
         for e in entries:

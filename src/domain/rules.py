@@ -36,6 +36,7 @@ from .numbers import money, pct, pct_change, round_half_up
 from .parsing import is_walkin, norm_key, split_phone, strip_accents
 from .synonyms import canon_name
 from .periods import (Period, _d, before_tet, calendar, day, days, last_month, last_n_days, last_week, lunar_to_solar, month,
+                      parse_lunar,
                       month_noyear, prev_month_same_days, prev_period, quarter, quarter_noyear, set_calendar, tet,
                       this_month, this_week, today, until, weekday_count, year, yesterday, ytd)
 

@@ -24,6 +24,7 @@ from ..domain.scoring import score_one
 from .answer_checks import coerce_record, sanity_flags, severity
 from .llm_text import extract_json
 from .prompts.answer import SYSTEM, batch_prompt, business_context, review_prompt
+from .prompts.freeform import FREE_API_DOC
 
 
 def _revenue_scale(B):
@@ -133,12 +134,14 @@ class QuestionAnsweringService:
         """Return {qid: {"record": ..., "code": ..., "history": [...]}}.
 
         env: extra sandbox globals (e.g. RAW, README, raw helpers); raw: the raw tables, summarized in the prompt."""
-        ctx = business_context(B.biz_id, readme, B.notes, B.t, raw)
-        scale = _revenue_scale(B)
+        free = getattr(B, "kind", None) == "free"
+        self._api_doc = FREE_API_DOC if free else None
+        ctx = business_context(B.biz_id, readme, B.notes, B.t, raw, free=free)
+        scale = None if free else _revenue_scale(B)
         out = {}
         for i in range(0, len(questions), self.batch_size):
             qs = questions[i:i + self.batch_size]
-            ex = examples_fn(qs) if examples_fn else []
+            ex = examples_fn(qs) if examples_fn and not free else []  # the bank holds sales-shop programs
             with ThreadPoolExecutor(len(self.voters)) as pool:
                 per_voter = list(pool.map(lambda v: self._batch_codes(B.biz_id, ctx, rulebook, qs, ex, i, v),
                                           self.voters))
@@ -175,7 +178,8 @@ class QuestionAnsweringService:
     def _batch_codes(self, biz_id, ctx, rulebook, qs, ex, i, models=None):
         t0, codes, model, thinking = time.time(), {}, None, None
         try:
-            text, model, thinking = self._llm(batch_prompt(ctx, rulebook, qs, ex), f"batch:{biz_id}", 0.1, models)
+            text, model, thinking = self._llm(batch_prompt(ctx, rulebook, qs, ex, getattr(self, "_api_doc", None)),
+                                              f"batch:{biz_id}", 0.1, models)
             codes = extract_json(text)
         except Exception as e:  # noqa: BLE001
             self.log(f"[{biz_id}] batch {i} LLM/parse error: {e}")
@@ -213,7 +217,7 @@ class QuestionAnsweringService:
                       "alts": [{"code": a.code, "result": _show(a.res, 300)} for a in best[q["id"]].alts]}
                      for q in todo]
             try:
-                text, _, thinking = self._llm(review_prompt(ctx, rulebook, items, ex),
+                text, _, thinking = self._llm(review_prompt(ctx, rulebook, items, ex, getattr(self, "_api_doc", None)),
                                               f"review{rnd}:{B.biz_id}:{qs[0]['id']}", 0.2, self.review_models)
                 if thinking and think is not None:
                     for q in todo:
