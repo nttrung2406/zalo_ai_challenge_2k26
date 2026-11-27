@@ -7,7 +7,7 @@ tidy pandas tables that make every question about them easy and exact. You check
 variant spelling shown in the profile, and never silently drop or invent data."""
 
 EXTRA_HELPERS = """
-  parse_money also reads informal units (rulebook §7): '3 củ 5 xị' (củ = 1 triệu, xị / lít = 100 nghìn),
+  parse_money also reads informal units (rulebook "Cách ghi trong file" / "Từ ngữ"): '3 củ 5 xị' (củ = 1 triệu, xị / lít = 100 nghìn),
         '3 củ rưỡi', '6 lít 5', '2🍠9', '50 cá', '120 cành' (cá / cành = 1 nghìn), '1m077', '2tr100', '1,05tr'.
   parse_date also reads 'T1/25' (= day 25 of month 1, with default_year), 'Thứ ba, 01/07/2025', 'T6 02/01', 'CN 5/1'.
   parse_lunar(note, ref=None, year=None) -> Timestamp|NaT  lunar date in a note -> solar date via calendar.csv:
@@ -45,7 +45,8 @@ def free_loader_prompt(biz_id, readme, profile, rulebook):
     NOTES = \"\"\"...\"\"\"                         # what each table / column means + every data quirk you handled
 
 {HELPERS_DOC}{EXTRA_HELPERS}
-# Rulebook of the competition (how answers are computed; §5 has rules per industry, §7 how files are written)
+# Rulebook of the competition (how answers are computed; section "Theo ngành" has rules per industry, section
+# "Cách ghi trong file" how files are written; section numbers differ between releases)
 {rulebook}
 
 # README.md of this business (its conventions override the rulebook)
@@ -65,7 +66,7 @@ def free_loader_prompt(biz_id, readme, profile, rulebook):
   the README rule; lunar notes -> parse_lunar. Date columns must be datetime64; money float (VND).
 - Wide layouts (one column per day / subject / month) -> melt to long rows (person, day/subject, value) when that
   is how questions will ask, keeping the codes as written (e.g. attendance 'P', 'K', 'bỏ').
-- §7: a blank cell in later rows of a group takes the group's first-row value (forward-fill inside the group only);
+- "Cách ghi trong file": a blank cell in later rows of a group takes the group's first-row value (forward-fill inside the group only);
   subtotal / total / repeated-header rows are not data (summary_row_mask helps); rows the owner marks as mistakes or
   duplicates in a note ('ghi nhầm', 'trùng', 'ghi lặp', 'bỏ dòng này', 'không tính', 'xem dòng dưới') are dropped and
   their count is written in NOTES; identical rows inside the same order / slip count once, while in a table not kept
@@ -97,13 +98,16 @@ B.t: dict of the clean tables built for this business (see "Clean tables" below;
 B.notes: what each table / column means and which data quirks were handled — read it.
 B.upto(df, col, x=None)      rows with date column col on or before day x (default today)
 B.between(df, col, p)        rows with col in period p, never after today; raises Unanswerable when p lies entirely
-                             outside the column's dates (§6)
+                             outside the column's dates (rulebook "Không trả lời được")
 B.find(df, col, text)        rows whose column matches text accent/case-insensitively (every word, whole words)
 B.require(df, what)          raise Unanswerable("PREMISE: ...") when df is empty
 ## Periods (inclusive day ranges; Period has .start .end .days)
 day(d) days(a,b) month(y,m) month_noyear(m, B.asof) quarter(y,q) quarter_noyear(q, B.asof) year(y)
-today(B.asof) yesterday(B.asof) this_month(B.asof) last_month(B.asof) this_week(B.asof) last_week(B.asof)
-last_n_days(B.asof, n) ytd(B.asof) until(x) prev_period(p)  tet(Y)  weekday_count(p, wd) (0=Mon..6=Sun)
+today(B.asof) yesterday(B.asof) this_month(B.asof) prev_month_same_days(B.asof) last_month(B.asof)
+this_week(B.asof) last_week(B.asof) last_n_days(B.asof, n) ytd(B.asof) until(x) prev_period(p) p.shift_years(-1)
+tet(Y) before_tet(Y)  weekday_count(p, wd) (0=Mon..6=Sun)
+holiday(Y, m, d) (dịp 14/2, 8/3, 20/10, 20/11: 3 days before .. the day)  days_before(p, n) (N ngày trước đó)
+rainy_season(Y) (05..11/Y)  dry_season(Y) (12/Y-1 .. 04/Y)  trend_months(Y, m, n=3) (n whole months ending m/Y)
 lunar_to_solar(lunar_year, month, day, leap=False); parse_lunar(text, ref=None)
 ## Parsing and numbers
 parse_money (also '3 củ 5 xị', '50 cá', '1tr2'), parse_number, parse_date(x, default_year), parse_time, norm_key,

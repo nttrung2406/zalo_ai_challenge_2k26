@@ -27,7 +27,7 @@ class FreeBiz:
     def has(self, table, *cols):
         return table in self.t and all(c in self.t[table].columns for c in cols)
 
-    # ---- period selections (rulebook §2: today is not finished; later records have not happened) ----
+    # ---- period selections (rulebook "Thời gian": periods run to the end of today; later records have not happened) ----
     def upto(self, df, col, x=None):
         """Rows of df whose date column `col` is on or before day x (default: today = B.asof)."""
         x = self.asof if x is None else _d(x)
@@ -36,7 +36,7 @@ class FreeBiz:
 
     def between(self, df, col, p, check=True):
         """Rows of df whose date column `col` lies in period p (inclusive), never after today. With check=True a
-        period lying entirely outside the column's dates raises Unanswerable (rulebook §6)."""
+        period lying entirely outside the column's dates raises Unanswerable (rulebook "Không trả lời được")."""
         d = pd.to_datetime(df[col], errors="coerce").dt.normalize()
         start, end = p.start, min(p.end, self.asof)
         if check and d.notna().any() and (start > d.max() or end < d.min()):
@@ -47,7 +47,7 @@ class FreeBiz:
         d = pd.to_datetime(df[col], errors="coerce").dropna()
         return (d.min(), d.max()) if len(d) else (None, None)
 
-    # ---- entity lookup with an explicit premise check (rulebook §6) ----
+    # ---- entity lookup with an explicit premise check (rulebook "Không trả lời được") ----
     def find(self, df, col, text, exact_words=True):
         """Rows of df whose column `col` matches `text` accent/case-insensitively (every word of text, as whole words
         when exact_words). Empty frame when nothing matches: decide then whether the premise is false."""

@@ -19,6 +19,9 @@ today(B.asof) yesterday(B.asof) this_month(B.asof) prev_month_same_days(B.asof) 
 this_week(B.asof) last_week(B.asof) last_n_days(B.asof, n) ytd(B.asof) until(x)  tet(Y) before_tet(Y)
 prev_period(p) (same-length preceding period; whole months -> previous months)   p.shift_years(-1) (cùng kỳ năm trước)
 weekday_count(p, wd)  (wd 0=Mon..6=Sun)
+holiday(Y, m, d) (dịp 14/2, 8/3, 20/10, 20/11: 3 days before .. the day)  days_before(p, n) (N ngày trước đó)
+rainy_season(Y) (05..11/Y)  dry_season(Y) (12/Y-1 .. 04/Y)  trend_months(Y, m, n=3) (n whole months ending m/Y)
+"Trung bình mỗi ngày" of a season / occasion / weekday = total / calendar days of that range (p.days, weekday_count).
 Rulebook: "tháng này so với tháng trước" = this_month vs prev_month_same_days. "Tuần rồi/tuần trước" = last_week.
 "N ngày gần nhất" = last_n_days. Ca sáng 06:00–13:59, ca chiều 14:00–21:59 by order_time.
 
@@ -151,7 +154,7 @@ POLICY = """
   computed exactly as defined there, never answered unanswerable.
 - A lookup that finds nothing is first YOUR bug: fix the matching (accents, abbreviations, nicknames, synonyms,
   codes, phone formats, RAW) before concluding anything.
-- FALSE PREMISE (§6 "trái với điều câu hỏi nêu"): many questions take a fact for granted — a person, class, room,
+- FALSE PREMISE (rulebook section "Không trả lời được"): many questions take a fact for granted — a person, class, room,
   department, product or slip; an event on a date ("giao ngày X", "nghỉ phép năm từ ...", "chuộc", "thanh lý",
   "huỷ", "thay đồng hồ tháng M"); a status. Before computing, CHECK that fact in the data (print the evidence).
   If, after a careful accent-insensitive search, the entity does not exist, the event happened on another date or

@@ -8,8 +8,10 @@ cd "$ROOT"
 [ -f .env ] && { set -a; . ./.env; set +a; }
 
 VER=${LLAMA_CPP_VERSION:-b11765}
-BACKEND=${LLAMA_CPP_BACKEND:-cpu}           # cpu | cuda-12.8 | cuda-13.4 | vulkan  (Linux x64 builds)
-MODEL_FILE=${MODEL_FILE:-src/local/models/model.gguf}
+BACKEND=${LLAMA_CPP_BACKEND:-cuda-12.8}     # cpu | cuda-12.8 | cuda-13.4 | vulkan  (Linux x64 builds)
+MODEL_FILE=${MODEL_FILE:-src/local/models/Qwen3-14B-Q8_0.gguf}
+# default: the submission's model (Qwen3-14B), official Q8_0 GGUF, the closest quantization to its BF16 weights
+MODEL_URL=${MODEL_URL:-https://huggingface.co/Qwen/Qwen3-14B-GGUF/resolve/main/Qwen3-14B-Q8_0.gguf}
 LLAMA_DIR="$HERE/llama.cpp"
 
 # 1) llama.cpp binaries ------------------------------------------------------------------------------------------

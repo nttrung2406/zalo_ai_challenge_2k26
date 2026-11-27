@@ -25,3 +25,4 @@ logs/
 .pytest_cache/
 private_test/
 *.pdf
+private_test_v2/

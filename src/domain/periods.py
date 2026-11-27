@@ -166,6 +166,36 @@ def before_tet(y):
     return Period(t.start - pd.Timedelta(days=t.days), t.start - pd.Timedelta(days=1), f"trước Tết {y}")
 
 
+def holiday(y, m, d, before=3):
+    """Dịp lễ 14/2, 8/3, 20/10, 20/11 năm Y: from `before` days before the holiday to the end of the holiday
+    (dịp 8/3/2026 = 05/03/2026..08/03/2026, 4 days)."""
+    h = pd.Timestamp(int(y), int(m), int(d))
+    return Period(h - pd.Timedelta(days=before), h, f"dịp {d}/{m}/{y}")
+
+
+def days_before(p, n):
+    """'N ngày trước đó' of a period / occasion: the n days immediately before p.start."""
+    return Period(p.start - pd.Timedelta(days=int(n)), p.start - pd.Timedelta(days=1), f"{n} ngày trước {p.label}")
+
+
+def rainy_season(y):
+    """Mùa mưa năm Y: 1 May .. 30 Nov of year Y."""
+    return Period(pd.Timestamp(int(y), 5, 1), pd.Timestamp(int(y), 11, 30), f"mùa mưa {y}")
+
+
+def dry_season(end_year):
+    """Mùa khô ending in April of `end_year`: 1 Dec (end_year - 1) .. 30 Apr end_year."""
+    return Period(pd.Timestamp(int(end_year) - 1, 12, 1), pd.Timestamp(int(end_year), 4, 30),
+                  f"mùa khô {int(end_year) - 1}-{end_year}")
+
+
+def trend_months(y, m, n=3):
+    """'3 tháng (xu hướng)': the n whole consecutive months ending with month m/y, oldest first."""
+    end = pd.Timestamp(int(y), int(m), 1)
+    return [month((end - pd.DateOffset(months=k)).year, (end - pd.DateOffset(months=k)).month)
+            for k in range(n - 1, -1, -1)]
+
+
 def prev_period(p):
     """Immediately preceding period of the same length (for 'so với kỳ trước')."""
     if p.start.day == 1 and (p.end + pd.Timedelta(days=1)).day == 1:  # whole months

@@ -7,7 +7,7 @@ MODE ?= $(shell sed -n 's/^MODE=//p' .env 2>/dev/null | tail -1 | tr -d '"'"'"' 
 CLEAN_AFTER_RUN ?= $(shell sed -n 's/^CLEAN_AFTER_RUN=//p' .env 2>/dev/null | tail -1 | tr -d '"'"'"' \r')
 PYTHON ?= python3
 
-.PHONY: help env setup run api local local-setup local-run test clean clean-all submission submission-export submission-test score score-private
+.PHONY: help env setup run api local local-setup local-run test clean clean-all submission submission-export submission-test score score-private score-private-v2
 
 help:
 	@echo "DataMate agent"
@@ -20,8 +20,9 @@ help:
 	@echo "  make local-setup   local mode: only download llama.cpp and the model"
 	@echo "  make submission    offline vLLM + Qwen3-14B image zaic2026_datamate_ntrung:final (see README)"
 	@echo "  make submission-export   ... and docker save | pigz -> .tar.gz + .md5"
-	@echo "  make submission-test     GPU machine: scoring command on public_test, checks, PA vs runs/claude_v3"
-	@echo "  make score OUT=dir  PA of dir/submission.jsonl against runs/claude_v3 (best public answers)"
+	@echo "  make submission-test     GPU machine: scoring command on public_test, checks"
+	@echo "  make score OUT=dir  PA of dir/submission.json"
+	@echo "  make score-private-v2 OUT=dir"
 	@echo "  make test          run the unit tests"
 	@echo "  make clean         remove llama.cpp package, Python caches, pickled tables"
 	@echo "  make clean-all     also remove model weights, the cache dir, .venv and the Docker image"
@@ -90,3 +91,6 @@ score:
 
 score-private:  ## make score-private OUT=output_dir  (against runs/private_claude_v1, Claude's private-test answers)
 	.venv/bin/python -m src score runs/private_claude_v1/submission.jsonl $(OUT)/submission.jsonl
+
+score-private-v2:  ## make score-private-v2 OUT=output_dir  (against runs/private_claude_v2, Claude's private_test_v2 answers)
+	.venv/bin/python -m src score runs/private_claude_v2/submission.jsonl $(OUT)/submission.jsonl

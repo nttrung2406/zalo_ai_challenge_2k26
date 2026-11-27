@@ -174,11 +174,34 @@ After the solution deadline, do not upload a new archive or replace the files on
    errors, empty tables and unparsed date or money columns, and repaired for up to 3 rounds. Answer programs then
    work on these tables (`src/domain/free_business.py`) with the period, lunar and parsing helpers.
 
-   **Rulebook-dependent rules.** Which orders count is read from the rulebook in use
-   (`src/domain/business.py::set_counted_statuses`): the public rulebook drops returned orders, the private one
-   counts them. The parsers read the private files' formats too: money as `3 củ 5 xị`, `6 lít 5`, `50 cá`,
-   `1m077`; dates as `T1/25`, `Thứ ba, 01/07/2025`; and lunar notes (`rằm tháng Giêng`, `17/8 ÂL`) via
-   `parse_lunar` and `calendar.csv`.
+   **Adapting to the private rounds.** Every split ships its own `rulebook.md`. The pipeline reads the rulebook
+   of the split it is answering, passes it to every loader and answer prompt, and hard-codes no rule that differs
+   between releases. Two private releases were handled:
+
+   | | private test (v1) | private test v2 |
+   |---|---|---|
+   | Businesses / questions | 14 / 500 | 17 / 500 (8 new businesses; the data of the other 9 regenerated) |
+   | Returned orders | counted as orders (only cancelled orders dropped) | dropped entirely, even when only partly returned (same as public) |
+   | Section numbering | §5 industry, §6 unanswerable, §7 file conventions, §8 answer format | public numbering: §6 industry, §7 unanswerable, §8 file conventions, §9 answer format, §10 vocabulary |
+   | New industries / rules | ledger, school, payroll, boarding house, pawn book, dress rental, bakery, florist, online shop | adds holiday windows (14/2, 8/3, 20/10, 20/11), rainy / dry season, 3-month trend, "đơn bị bom", per-day averages over calendar days |
+
+   The fixes, in the order they were needed:
+   - **Counted order statuses come from the rulebook text** (`src/domain/business.py::set_counted_statuses`),
+     not from a constant. A rulebook that says *"đơn tính là đơn không huỷ, gồm đơn trả hàng"* (v1) counts
+     returned orders; one that says *"không huỷ và không trả hàng"* (public, v2) drops them. When unsure, returns
+     are dropped. The choice is logged at the start of each run.
+   - **Free-form mode** (described above) for the non-shop businesses the private rounds introduced.
+   - **Parsers for the private files' formats:** money as `3 củ 5 xị`, `6 lít 5`, `50 cá`, `1m077`, `6tr3`;
+     dates as `T1/25`, `Thứ ba, 01/07/2025`, `3 thg 4 2026`, Excel serials; lunar notes (`rằm tháng Giêng`,
+     `17/8 ÂL`) via `parse_lunar` and `calendar.csv`.
+   - **Prompts name rulebook sections by title, not number.** v2 renumbered the sections, so a prompt saying
+     "§5 has the industry rules" sent the model to the stock section. The prompts now say "section *Theo ngành*",
+     "*Cách ghi trong file*", "*Không trả lời được*", which hold in every release.
+   - **Period helpers for v2's new time rules** (`src/domain/periods.py`, exposed to every answer program):
+     `holiday(Y, m, d)` (3 days before the holiday through the day itself), `days_before(p, n)`,
+     `rainy_season(Y)`, `dry_season(Y)` and `trend_months(Y, m, n=3)`. The free-form API doc now also lists
+     `prev_month_same_days`, `before_tet` and `shift_years`.
+   - **Tests** pin both readings (`tests/test_private_round.py`, `tests/test_private_v2.py`).
 
 3. **Answering (stage B, batches of 8 questions).** One LLM call writes a short program per question. Programs
    run against the business's tables and a tested rules library (`src/domain`, listed in `src/domain/rules.py`).
@@ -244,13 +267,14 @@ unmodified: there is no fine-tuning and no adapter. The YaRN rope scaling is pas
 | Mode | LLM | Code |
 |---|---|---|
 | `make api` | hosted model (Gemini, or Claude if `ANTHROPIC_API_KEY` is set) in Docker | `src/external_api/` |
-| `make local` | a GGUF model served by llama.cpp on this machine | `src/local/` |
+| `make local` | Qwen3-14B (Q8_0 GGUF) served by llama.cpp on this machine, with `predict.sh`'s settings by default | `src/local/` |
 | `make submission` | builds the offline vLLM image above | `Dockerfile`, `predict.sh` |
 
 ```bash
 python -m src run --split train --out runs/x --biz biz_111 --limit 16   # scored automatically when answers.jsonl exists
 python -m src score train/answers.jsonl runs/x/submission.jsonl
 python -m src finalize --split public_test --out runs/x                  # one line per question
+make score-private-v2 OUT=runs/x    # PA against runs/private_claude_v2 (offline key for private_test_v2, not in the image)
 make test
 make clean / make clean-all
 ```
