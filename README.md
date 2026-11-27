@@ -27,7 +27,7 @@ make setup
 bash training_code/data_generation/run_train_bank.sh   # 1. few-shot bank from train only (Gemini key in .env)
 bash scripts/download_model.sh                          # 2. Qwen3-14B at a fixed revision (SHA-256 checked)
 make submission                                         # 3. manifest + docker build + offline checks
-make submission-test                                    # 4. scoring command on public_test; PA vs runs/claude_v3
+make submission-test                                    # 4. scoring command on public_test;
 RUNS=2 bash scripts/test_submission.sh                  #    optional: two runs, reproducibility check
 make submission-export                                  # 5. docker save | pigz -> .tar.gz, .tar size, .md5
 ```
@@ -274,7 +274,7 @@ unmodified: there is no fine-tuning and no adapter. The YaRN rope scaling is pas
 python -m src run --split train --out runs/x --biz biz_111 --limit 16   # scored automatically when answers.jsonl exists
 python -m src score train/answers.jsonl runs/x/submission.jsonl
 python -m src finalize --split public_test --out runs/x                  # one line per question
-make score-private-v2 OUT=runs/x    # PA against runs/private_claude_v2 (offline key for private_test_v2, not in the image)
+make score-private-v2 OUT=runs/x    #  (offline key for private_test_v2, not in the image)
 make test
 make clean / make clean-all
 ```
